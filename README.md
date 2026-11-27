@@ -97,3 +97,48 @@ Les deux modèles sont aussi sauvegardés dans
 
     py -m experiences.suivi_apprentissage
     py -m experiences.animation_bras
+
+
+## Animation des trajectoires : Q-table contre les deux reseaux
+
+Une animation affiche **cinq bras cote a cote**, tous depuis **la meme position initiale** :
+
+1. Q-table de reference (argmax Q) ;
+2. reseau angles + argmax ;
+3. reseau angles + tirage selon les 9 probabilites ;
+4. reseau trigo + argmax ;
+5. reseau trigo + tirage selon les 9 probabilites.
+
+La trace du bout du bras reste visible. Chaque panneau indique le nombre
+de mouvements et si la cible est atteinte ou si la trajectoire echoue.
+Les trajectoires sont limitees a 50 mouvements ; une boucle avec argmax
+est signalee des qu'elle est detectee (cout d'echec = 51).
+Les tirages sont renouveles a chaque mouvement ; `--seed` permet de
+reproduire exactement les memes tirages.
+
+Pour lancer l'animation depuis la racine du depot :
+
+    py -m experiences.comparer_trajectoires
+
+Pour choisir les angles de depart (multiples de 10 degres) :
+
+    py -m experiences.comparer_trajectoires --theta1 120 --theta2 70
+
+Pour un depart aleatoire reproductible :
+
+    py -m experiences.comparer_trajectoires --aleatoire --seed 10
+
+Pour sauvegarder le resultat en GIF :
+
+    py -m experiences.comparer_trajectoires --gif
+
+Pour enregistrer uniquement le GIF sans ouvrir de fenetre :
+
+    py -m experiences.comparer_trajectoires --gif --sans-affichage
+
+Le GIF est cree dans
+`experiences/animations/comparaison_trajectoires.gif` (non ajoute a Git).
+Les deux modeles `.keras` doivent d'abord exister sur le PC :
+ils sont generes par `py -m experiences.reseau_bras`.
+**Le script d'animation ne lance aucun entrainement : il lit seulement
+les modeles existants et la Q-table de reference, sans modifier ces fichiers.**
