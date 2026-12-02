@@ -27,7 +27,7 @@ On ne cherche pas à prédire les neuf valeurs de Q.
   cos(theta2), sin(theta2)).
 
 Les réseaux ont deux couches cachées de 64 neurones, neuf sorties
-softmax, et sont entraînés pendant 200 époques avec des batchs de 64.
+softmax, et sont entraînés pendant 1000 époques avec des batchs de 64.
 
 **Entraînement / validation.** Les 1294 états sont mélangés (graine 42)
 puis séparés : 1035 états (80 %) pour l'entraînement, 259 états (20 %)
@@ -36,6 +36,11 @@ Les états de validation ne servent jamais à ajuster les poids : Keras
 mesure seulement leur perte et leur précision à la fin de chaque époque
 (`validation_data`). Si l'entraînement progresse mais pas la validation,
 le réseau apprend par cœur (surapprentissage).
+
+**Modèle final.** La validation sert uniquement de test. Pour recopier
+la Q-table, il ne faut perdre aucune case : chaque réseau est donc
+réentraîné de zéro sur les 1294 états, avec les mêmes réglages. Ce
+modèle final pilote le bras et il est sauvegardé en `.keras`.
 
 **3. Tester deux façons de choisir une action pour chaque réseau.**
 
@@ -81,9 +86,10 @@ Le code affiche automatiquement le meilleur réseau **observé sur cette
 exécution** et la différence de coût avec la Q-table. On ne peut pas
 affirmer d'avance qu'une méthode sera toujours meilleure.
 
-Limite scientifique : les trajectoires partent des 1294 états,
-dont 1035 ont servi à l'entraînement. La généralisation se lit
-surtout sur la précision et la perte de validation. Les résultats d'un seul
+Limite scientifique : les trajectoires utilisent les modèles finaux,
+qui ont vu les 1294 états. Elles mesurent la qualité du pilotage sur la
+grille. La généralisation se lit sur la précision et la perte de
+validation (phase 80/20). Les résultats d'un seul
 entraînement des réseaux ne suffisent pas à établir une supériorité
 statistique générale.
 
@@ -91,7 +97,7 @@ statistique générale.
 
 Dans `experiences/reseau_bras.py` :
 
-    NB_EPOQUES_RESEAU = 200
+    NB_EPOQUES_RESEAU = 1000
     TAILLE_BATCH = 64
     PART_VALIDATION = 0.2
     NB_REPETITIONS = 30

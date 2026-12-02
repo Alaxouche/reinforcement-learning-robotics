@@ -5,7 +5,8 @@ On compare :
   - choix argmax et tirage selon les probabilites softmax.
 
 La Q-table est CHARGEE, jamais modifiee ni recalculee ici.
-Les etats sont separes en 80 % entrainement et 20 % validation.
+Phase A : 80 % entrainement / 20 % validation pour mesurer la generalisation.
+Phase B : modele final reentraine sur les 1294 etats, utilise pour piloter.
 Les quatre graphiques sont enregistres dans experiences/resultats_reseau/.
 """
 
@@ -20,7 +21,7 @@ from experiences.suivi_apprentissage import evaluer_globalement, preparer_transi
 
 
 # Parametres de l'experience : identiques pour les deux reseaux.
-NB_EPOQUES_RESEAU = 200
+NB_EPOQUES_RESEAU = 1000
 TAILLE_BATCH = 64
 PART_VALIDATION = 0.2        # 20 % des etats ne servent jamais a ajuster les poids.
 NB_REPETITIONS = 30          # Repetitions des trajectoires avec tirage aleatoire.
@@ -159,12 +160,13 @@ def tester_tirage(probabilites, repetitions=NB_REPETITIONS):
 DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
 resultats = []
 historiques = {}
+accords = {}   # Precisions de la phase validation, par reseau.
 
-for nom, X, X_tous in comparaisons:
-    # Memes conditions d'entrainement pour les deux representations.
+def creer_reseau(nom, nb_entrees):
+    """Construire un reseau neuf, avec des poids initiaux reproductibles."""
     keras.utils.set_random_seed(42)
     reseau = keras.Sequential()
-    reseau.add(keras.Input(shape=(X.shape[1],)))
+    reseau.add(keras.Input(shape=(nb_entrees,)))
 
     # Pour les angles bruts : normaliser par 360 DANS le reseau.
     if nom == "angles":
@@ -179,23 +181,40 @@ for nom, X, X_tous in comparaisons:
     reseau.compile(optimizer="adam",
                    loss="sparse_categorical_crossentropy",
                    metrics=["accuracy"])
+    return reseau
 
-    # fit() ajuste les poids UNIQUEMENT avec les exemples d'entrainement.
+
+for nom, X, X_tous in comparaisons:
+    # ----- PHASE A : VALIDATION (mesurer, pas piloter) -----
+    # fit() ajuste les poids UNIQUEMENT avec les 80 % d'entrainement.
     # validation_data est seulement mesure a la fin de chaque epoque :
     # history contient loss/accuracy (entrainement) et
-    # val_loss/val_accuracy (validation) pour les 200 epoques.
-    history = reseau.fit(X[idx_train], y[idx_train],
-                         validation_data=(X[idx_val], y[idx_val]),
-                         epochs=NB_EPOQUES_RESEAU,
-                         batch_size=TAILLE_BATCH, verbose=0)
+    # val_loss/val_accuracy (validation) pour toutes les epoques.
+    reseau_test = creer_reseau(nom, X.shape[1])
+    history = reseau_test.fit(X[idx_train], y[idx_train],
+                              validation_data=(X[idx_val], y[idx_val]),
+                              epochs=NB_EPOQUES_RESEAU,
+                              batch_size=TAILLE_BATCH, verbose=0)
     historiques[nom] = history.history
 
-    # predict() ne modifie PAS les poids : les deux tests sont faits
-    # sur le MEME reseau entraine et ses MEMES probabilites softmax.
-    probas_tous = reseau.predict(X_tous, verbose=0)
-    predites = np.argmax(probas_tous[departs], axis=1)
+    predites = np.argmax(reseau_test.predict(X, verbose=0), axis=1)
     accord_train = 100 * np.mean(predites[idx_train] == y[idx_train])
     accord_val = 100 * np.mean(predites[idx_val] == y[idx_val])
+    meilleure_epoque = int(np.argmin(history.history["val_loss"])) + 1
+    accords[nom] = (accord_train, accord_val, meilleure_epoque)
+
+    # ----- PHASE B : MODELE FINAL sur les 1294 etats -----
+    # La validation a servi de test. Pour recopier la Q-table, on ne veut
+    # perdre aucune case : on reentraine un reseau neuf sur TOUS les etats,
+    # avec les memes reglages. C'est ce modele qui pilote le bras.
+    reseau = creer_reseau(nom, X.shape[1])
+    reseau.fit(X, y, epochs=NB_EPOQUES_RESEAU,
+               batch_size=TAILLE_BATCH, verbose=0)
+
+    # predict() ne modifie PAS les poids : les deux tests sont faits
+    # sur le MEME reseau final et ses MEMES probabilites softmax.
+    probas_tous = reseau.predict(X_tous, verbose=0)
+    accord_final = 100 * np.mean(np.argmax(probas_tous[departs], axis=1) == y)
 
     # METHODE 1 : toujours prendre la plus grande probabilite (argmax).
     actions_argmax = np.argmax(probas_tous, axis=1)
@@ -216,8 +235,11 @@ for nom, X, X_tous in comparaisons:
 
     # Sauvegarder seulement les modeles neuronaux, jamais la Q-table.
     reseau.save(DOSSIER_MODELES / f"bras_{nom}.keras")
-    print(f"\nReseau {nom} : accord avec Q = {accord_train:.1f} % "
-          f"(entrainement) | {accord_val:.1f} % (validation)")
+    print(f"\nReseau {nom}")
+    print(f"  Phase validation : accord avec Q = {accord_train:.1f} % "
+          f"(entrainement) | {accord_val:.1f} % (validation) | "
+          f"perte de validation minimale a l'epoque {meilleure_epoque}")
+    print(f"  Modele final (1294 etats) : accord avec Q = {accord_final:.1f} %")
     print(f"  Argmax : {taux_argmax:.2f} % reussite | cout {cout_argmax:.3f}")
     print(f"  Tirage : {taux_tirage:.2f} % reussite | cout {cout_tirage:.3f} "
           f"(ecart-type des moyennes = {ecart_tirage:.3f})")
@@ -255,8 +277,8 @@ print(f"\nMeilleur reseau observe : {meilleur['nom']} + {meilleur['choix']}")
 print(f"Q-table : {cout_q:.3f} mouvements moyens")
 print(f"Meilleur reseau : {meilleur['cout']:.3f} mouvements moyens "
       f"(difference : {meilleur['cout'] - cout_q:+.3f})")
-print(f"Les trajectoires partent des 1294 etats : {len(idx_train)} vus "
-      f"a l'entrainement et {len(idx_val)} jamais vus (validation).")
+print("Les trajectoires utilisent les modeles finaux, entraines sur les "
+      "1294 etats. La validation sert seulement a mesurer la generalisation.")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +286,7 @@ print(f"Les trajectoires partent des 1294 etats : {len(idx_train)} vus "
 # ---------------------------------------------------------------------------
 DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
 
-# GRAPHE 1 : precision d'imitation de Q pendant les 200 epoques.
+# GRAPHE 1 : precision d'imitation de Q pendant les 1000 epoques.
 fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
 # Trait plein = entrainement ; pointilles = validation (meme couleur).
 for nom in historiques:
