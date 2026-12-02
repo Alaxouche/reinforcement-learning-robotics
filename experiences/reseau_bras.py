@@ -5,6 +5,7 @@ On compare :
   - choix argmax et tirage selon les probabilites softmax.
 
 La Q-table est CHARGEE, jamais modifiee ni recalculee ici.
+Les etats sont separes en 80 % entrainement et 20 % validation.
 Les quatre graphiques sont enregistres dans experiences/resultats_reseau/.
 """
 
@@ -21,6 +22,7 @@ from experiences.suivi_apprentissage import evaluer_globalement, preparer_transi
 # Parametres de l'experience : identiques pour les deux reseaux.
 NB_EPOQUES_RESEAU = 200
 TAILLE_BATCH = 64
+PART_VALIDATION = 0.2        # 20 % des etats ne servent jamais a ajuster les poids.
 NB_REPETITIONS = 30          # Repetitions des trajectoires avec tirage aleatoire.
 THETA1, THETA2 = 180, 90    # Position choisie pour l'exemple final.
 
@@ -72,6 +74,16 @@ angles = angles_tous[departs]
 # Reponse attendue y : l'indice de la meilleure action selon la Q-table.
 # On n'essaie PAS de predire les 9 valeurs Q(s,a), seulement argmax(Q[s]).
 y = np.argmax(meilleure_q[departs], axis=1)
+
+# Separation ENTRAINEMENT / VALIDATION, identique pour les deux reseaux.
+# Les etats de validation ne sont jamais montres a fit() pour ajuster les
+# poids : ils servent seulement a verifier si le reseau GENERALISE a des
+# positions qu'il n'a pas apprises par coeur.
+melange = np.random.default_rng(42).permutation(len(departs))
+nb_validation = int(round(PART_VALIDATION * len(departs)))
+idx_val = np.sort(melange[:nb_validation])
+idx_train = np.sort(melange[nb_validation:])
+print(f"Exemples : {len(idx_train)} entrainement | {len(idx_val)} validation")
 
 
 def transformer_angles(angles_entree):
@@ -168,16 +180,22 @@ for nom, X, X_tous in comparaisons:
                    loss="sparse_categorical_crossentropy",
                    metrics=["accuracy"])
 
-    # fit() ajuste les poids ; history conserve la precision et la perte
-    # mesurees apres chacune des 200 epoques sur les exemples d'entrainement.
-    history = reseau.fit(X, y, epochs=NB_EPOQUES_RESEAU,
+    # fit() ajuste les poids UNIQUEMENT avec les exemples d'entrainement.
+    # validation_data est seulement mesure a la fin de chaque epoque :
+    # history contient loss/accuracy (entrainement) et
+    # val_loss/val_accuracy (validation) pour les 200 epoques.
+    history = reseau.fit(X[idx_train], y[idx_train],
+                         validation_data=(X[idx_val], y[idx_val]),
+                         epochs=NB_EPOQUES_RESEAU,
                          batch_size=TAILLE_BATCH, verbose=0)
     historiques[nom] = history.history
 
     # predict() ne modifie PAS les poids : les deux tests sont faits
     # sur le MEME reseau entraine et ses MEMES probabilites softmax.
     probas_tous = reseau.predict(X_tous, verbose=0)
-    accord = 100 * np.mean(np.argmax(probas_tous[departs], axis=1) == y)
+    predites = np.argmax(probas_tous[departs], axis=1)
+    accord_train = 100 * np.mean(predites[idx_train] == y[idx_train])
+    accord_val = 100 * np.mean(predites[idx_val] == y[idx_val])
 
     # METHODE 1 : toujours prendre la plus grande probabilite (argmax).
     actions_argmax = np.argmax(probas_tous, axis=1)
@@ -198,7 +216,8 @@ for nom, X, X_tous in comparaisons:
 
     # Sauvegarder seulement les modeles neuronaux, jamais la Q-table.
     reseau.save(DOSSIER_MODELES / f"bras_{nom}.keras")
-    print(f"\nReseau {nom} : accord avec Q = {accord:.1f} %")
+    print(f"\nReseau {nom} : accord avec Q = {accord_train:.1f} % "
+          f"(entrainement) | {accord_val:.1f} % (validation)")
     print(f"  Argmax : {taux_argmax:.2f} % reussite | cout {cout_argmax:.3f}")
     print(f"  Tirage : {taux_tirage:.2f} % reussite | cout {cout_tirage:.3f} "
           f"(ecart-type des moyennes = {ecart_tirage:.3f})")
@@ -236,8 +255,8 @@ print(f"\nMeilleur reseau observe : {meilleur['nom']} + {meilleur['choix']}")
 print(f"Q-table : {cout_q:.3f} mouvements moyens")
 print(f"Meilleur reseau : {meilleur['cout']:.3f} mouvements moyens "
       f"(difference : {meilleur['cout'] - cout_q:+.3f})")
-print("Ces tests utilisent les memes etats que l'entrainement : "
-      "ils ne mesurent pas la generalisation hors de cette grille.")
+print(f"Les trajectoires partent des 1294 etats : {len(idx_train)} vus "
+      f"a l'entrainement et {len(idx_val)} jamais vus (validation).")
 
 
 # ---------------------------------------------------------------------------
@@ -247,10 +266,15 @@ DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
 
 # GRAPHE 1 : precision d'imitation de Q pendant les 200 epoques.
 fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
+# Trait plein = entrainement ; pointilles = validation (meme couleur).
 for nom in historiques:
-    epoques = np.arange(1, len(historiques[nom]["accuracy"]) + 1)
-    ax.plot(epoques, np.array(historiques[nom]["accuracy"]) * 100, label=nom)
-ax.set(title="Apprentissage : precision sur les exemples de la Q-table",
+    h = historiques[nom]
+    epoques = np.arange(1, len(h["accuracy"]) + 1)
+    ligne, = ax.plot(epoques, np.array(h["accuracy"]) * 100,
+                     label=f"{nom} entrainement")
+    ax.plot(epoques, np.array(h["val_accuracy"]) * 100, linestyle="--",
+            color=ligne.get_color(), label=f"{nom} validation")
+ax.set(title="Apprentissage : precision entrainement et validation",
        xlabel="Epoque",
        ylabel="Actions predites correctement (%)")
 ax.set_ylim(0, 100)
@@ -261,11 +285,14 @@ fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 # GRAPHE 2 : fonction de perte (erreur) sur les exemples d'entrainement.
 fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
 for nom in historiques:
-    epoques = np.arange(1, len(historiques[nom]["loss"]) + 1)
-    ax.plot(epoques, historiques[nom]["loss"], label=nom)
+    h = historiques[nom]
+    epoques = np.arange(1, len(h["loss"]) + 1)
+    ligne, = ax.plot(epoques, h["loss"], label=f"{nom} entrainement")
+    ax.plot(epoques, h["val_loss"], linestyle="--",
+            color=ligne.get_color(), label=f"{nom} validation")
 ax.set(title="Apprentissage : perte (entropie croisee)",
        xlabel="Epoque",
-       ylabel="Perte sur les exemples d'entrainement")
+       ylabel="Perte (entropie croisee)")
 ax.grid(alpha=0.3)
 ax.legend()
 fig.savefig(DOSSIER_GRAPHIQUES / "2_perte_entrainement.png", dpi=160)

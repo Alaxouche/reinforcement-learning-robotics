@@ -28,8 +28,14 @@ On ne cherche pas à prédire les neuf valeurs de Q.
 
 Les réseaux ont deux couches cachées de 64 neurones, neuf sorties
 softmax, et sont entraînés pendant 200 époques avec des batchs de 64.
-Les courbes précision/perte représentent les **données d'entraînement**,
-pas des données de validation indépendantes.
+
+**Entraînement / validation.** Les 1294 états sont mélangés (graine 42)
+puis séparés : 1035 états (80 %) pour l'entraînement, 259 états (20 %)
+pour la validation. Les mêmes ensembles servent aux deux réseaux.
+Les états de validation ne servent jamais à ajuster les poids : Keras
+mesure seulement leur perte et leur précision à la fin de chaque époque
+(`validation_data`). Si l'entraînement progresse mais pas la validation,
+le réseau apprend par cœur (surapprentissage).
 
 **3. Tester deux façons de choisir une action pour chaque réseau.**
 
@@ -52,9 +58,10 @@ En lançant le script, quatre fenêtres Matplotlib sont produites,
 et quatre PNG sont enregistrés dans `experiences/resultats_reseau/` :
 
 1. `1_precision_entrainement.png` : précision d'imitation de Q
-   en fonction des époques pour les deux réseaux ;
-2. `2_perte_entrainement.png` : erreur d'entraînement en fonction
-   des époques ;
+   en fonction des époques, entraînement (trait plein) et
+   validation (pointillés) ;
+2. `2_perte_entrainement.png` : perte d'entraînement et de
+   validation en fonction des époques ;
 3. `3_taux_reussite.png` : taux de réussite des quatre méthodes
    et ligne de référence de la Q-table ;
 4. `4_cout_moyen.png` : coût moyen pénalisé des quatre méthodes
@@ -74,9 +81,9 @@ Le code affiche automatiquement le meilleur réseau **observé sur cette
 exécution** et la différence de coût avec la Q-table. On ne peut pas
 affirmer d'avance qu'une méthode sera toujours meilleure.
 
-Limite scientifique : les mêmes 1294 états servent à l'entraînement
-et à l'évaluation ; cela mesure le comportement sur la grille connue,
-pas la généralisation hors de celle-ci. Les résultats d'un seul
+Limite scientifique : les trajectoires partent des 1294 états,
+dont 1035 ont servi à l'entraînement. La généralisation se lit
+surtout sur la précision et la perte de validation. Les résultats d'un seul
 entraînement des réseaux ne suffisent pas à établir une supériorité
 statistique générale.
 
@@ -86,6 +93,7 @@ Dans `experiences/reseau_bras.py` :
 
     NB_EPOQUES_RESEAU = 200
     TAILLE_BATCH = 64
+    PART_VALIDATION = 0.2
     NB_REPETITIONS = 30
     THETA1, THETA2 = 180, 90
 
