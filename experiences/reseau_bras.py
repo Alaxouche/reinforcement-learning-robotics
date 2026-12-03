@@ -13,7 +13,7 @@ import numpy as np
 from experiences.animation_bras import creer_agent
 
 
-NB_EPOQUES_RESEAU = 20
+NB_EPOQUES_RESEAU = 150
 TAILLE_BATCH = 64
 PART_VALIDATION = 0.2
 GRAINE = 42
