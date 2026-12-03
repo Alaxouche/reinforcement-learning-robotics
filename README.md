@@ -22,9 +22,9 @@ et neuf sorties softmax. Il utilise Adam et l'entropie croisée catégorielle.
 
 Les états sont mélangés (graine 42), puis répartis en 1035 exemples
 d'entraînement (80 %) et 259 exemples de validation (20 %).
-L'entraînement dure 2 550 époques. À chaque époque, le gradient est calculé
+L'entraînement dure 400 époques. À chaque époque, le gradient est calculé
 sur les 1035 états d'entraînement en une seule fois (gradient complet),
-puis Adam effectue une seule mise à jour des paramètres, soit 2 550 au total.
+puis Adam effectue une seule mise à jour des paramètres, soit 400 au total.
 La loss et l'accuracy d'entraînement de Keras sont mesurées avant cette
 mise à jour ; les mesures de validation sont calculées après.
 Les états de validation ne servent jamais à modifier les poids.
