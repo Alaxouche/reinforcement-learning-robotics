@@ -15,9 +15,6 @@ import numpy as np
 
 from experiences.animation_bras import creer_agent
 from experiences.comparer_trajectoires import charger_probabilites, trajectoire
-from experiences.reseau_bras import (
-    CHEMIN_Q, DOSSIER_GRAPHIQUES, GRAINE, PART_VALIDATION,
-)
 from experiences.suivi_apprentissage import preparer_transitions
 
 
@@ -49,7 +46,8 @@ def couts_reseau(departs, transitions, cibles, max_pas, p, repetitions, rng):
         if actifs.size == 0:
             break
         courants = etats[actifs]
-        u = rng.random(actifs.size)
+        # Memes nombres aleatoires par trajectoire et par pas a chaque evaluation.
+        u = rng.random(etats.size)[actifs]
         actions = np.sum(u[:, None] >= cumul[courants], axis=1)
         suivants = transitions[courants, actions]
         etats[actifs] = suivants
@@ -67,6 +65,8 @@ def statistiques(couts, max_pas):
 
 def graphique(resultats, indice, titre, ylabel, fichier, ymax, unite=""):
     """Barres groupees : memes ensembles de departs pour les deux politiques."""
+    from experiences.reseau_bras import DOSSIER_GRAPHIQUES
+
     x = np.arange(len(resultats))
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     largeur = 0.34
@@ -86,6 +86,10 @@ def graphique(resultats, indice, titre, ylabel, fichier, ymax, unite=""):
 
 
 def main():
+    from experiences.reseau_bras import (
+        CHEMIN_Q, DOSSIER_GRAPHIQUES, GRAINE, PART_VALIDATION,
+    )
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repetitions", type=int, default=30)
     parser.add_argument("--seed", type=int, default=2026)
