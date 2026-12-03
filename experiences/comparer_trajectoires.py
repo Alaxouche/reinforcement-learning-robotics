@@ -1,11 +1,11 @@
-"""Animer cinq trajets du bras : Q-table et deux reseaux (argmax / tirage).
+"""Animer deux trajets du bras : Q-table et reseau trigonometrique (tirage).
 
 Depuis la racine du depot :
     py -m experiences.comparer_trajectoires
     py -m experiences.comparer_trajectoires --theta1 120 --theta2 70 --gif
     py -m experiences.comparer_trajectoires --aleatoire --seed 10
 
-Les fichiers .keras doivent deja exister (crees par experiences.reseau_bras).
+Le modele bras_trigo.keras doit deja exister (cree par experiences.reseau_bras).
 Aucun entrainement n'est effectue et la Q-table n'est jamais modifiee.
 """
 
@@ -70,8 +70,7 @@ def trajectoire(depart, transitions, cibles, max_pas, actions=None,
 
 
 def charger_probabilites(env):
-    """Charger les deux reseaux sauvegardes et predire les 1296 etats une fois."""
-    # Importer Keras ici seulement : le chargement ne lance aucun fit().
+    """Charger le reseau trigonometrique et predire les 1296 etats."""
     import keras
 
     angles = np.asarray([env.angles(s) for s in range(env.nb_etats)],
@@ -79,46 +78,41 @@ def charger_probabilites(env):
     rad = np.deg2rad(angles)
     trigo = np.column_stack((np.cos(rad[:, 0]), np.sin(rad[:, 0]),
                              np.cos(rad[:, 1]), np.sin(rad[:, 1]))).astype("float32")
-
-    sorties = {}
-    for nom, donnees in (("angles", angles), ("trigo", trigo)):
-        chemin = DOSSIER_MODELES / f"bras_{nom}.keras"
-        if not chemin.is_file():
-            raise FileNotFoundError(
-                f"Reseau introuvable : {chemin}\n"
-                "Lancer d'abord : py -m experiences.reseau_bras\n"
-                "Cela entraine les reseaux, mais ne recree pas la Q-table."
-            )
-        reseau = keras.models.load_model(chemin, compile=False)
-        p = np.asarray(reseau.predict(donnees, verbose=0), dtype=float)
-        if p.shape != (env.nb_etats, env.nb_actions):
-            raise ValueError(f"Sorties du reseau {nom} : taille inattendue {p.shape}.")
-        if not np.isfinite(p).all() or (p < -1e-8).any():
-            raise ValueError(f"Probabilites invalides pour le reseau {nom}.")
-        p = np.maximum(p, 0)
-        sommes = p.sum(axis=1, keepdims=True)
-        if (sommes <= 0).any():
-            raise ValueError(f"Probabilites nulles pour le reseau {nom}.")
-        sorties[nom] = p / sommes
-    return sorties
+    chemin = DOSSIER_MODELES / "bras_trigo.keras"
+    if not chemin.is_file():
+        raise FileNotFoundError(
+            f"Reseau introuvable : {chemin}\n"
+            "Lancer d'abord : py -m experiences.reseau_bras"
+        )
+    reseau = keras.models.load_model(chemin, compile=False)
+    p = np.asarray(reseau.predict(trigo, verbose=0), dtype=float)
+    if p.shape != (env.nb_etats, env.nb_actions):
+        raise ValueError(f"Sorties du reseau : taille inattendue {p.shape}.")
+    if not np.isfinite(p).all() or (p < -1e-8).any():
+        raise ValueError("Probabilites invalides.")
+    p = np.maximum(p, 0)
+    sommes = p.sum(axis=1, keepdims=True)
+    if (sommes <= 0).any():
+        raise ValueError("Probabilites nulles.")
+    return p / sommes
 
 
 def animer(env, depart, parcours, fps=15, images_par_mouvement=3,
            gif=False, sans_affichage=False):
-    """Afficher les cinq bras cote a cote et garder leur trace visible."""
+    """Afficher les deux bras cote a cote et garder leur trace visible."""
     fond = "#0c1424"
-    couleurs = ["#42c5f5", "#eab15f", "#fb7185", "#a78bfa", "#34d399"]
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9), facecolor=fond,
+    couleurs = ["#42c5f5", "#34d399"]
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5), facecolor=fond,
                              layout="constrained")
-    fig.suptitle("Meme depart : Q-table et reseaux de neurones",
+    fig.suptitle("Meme depart : Q-table et reseau trigonometrique",
                  color="white", fontsize=18, fontweight="bold")
     ax_info = axes.flat[-1]
     ax_info.axis("off")
     ax_info.text(0.06, 0.88, f"Depart : {env.angles(depart)}",
                  color="white", fontsize=16, transform=ax_info.transAxes)
-    ax_info.text(0.06, 0.70, "5 trajectoires, meme position initiale\n"
+    ax_info.text(0.06, 0.70, "2 trajectoires, meme position initiale\n"
                  "Q-table : meilleure action\n"
-                 "Argmax : action la plus probable\n"
+                 
                  "Tirage : action tiree selon les probabilites",
                  color="#cbd5e1", fontsize=12, linespacing=1.6,
                  transform=ax_info.transAxes, va="top")
@@ -191,7 +185,7 @@ def animer(env, depart, parcours, fps=15, images_par_mouvement=3,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Comparer les trajets Q et reseaux.")
+    parser = argparse.ArgumentParser(description="Comparer les trajets Q et reseau trigonometrique.")
     parser.add_argument("--theta1", type=int, default=180)
     parser.add_argument("--theta2", type=int, default=90)
     parser.add_argument("--aleatoire", action="store_true",
@@ -224,15 +218,11 @@ def main():
         if depart in env.etats_objectif:
             parser.error("Cette position touche deja la cible : changer les angles.")
 
-    # Meme depart pour tous. Les deux tirages ont des generateurs independants.
+    # Meme depart : Q-table deterministe et reseau avec tirage softmax.
     choix = [
         ("Q-table de reference", dict(actions=np.argmax(q, axis=1))),
-        ("Angles + argmax", dict(actions=np.argmax(probabilites["angles"], axis=1))),
-        ("Angles + tirage", dict(probabilites=probabilites["angles"],
-                                 rng=np.random.default_rng(args.seed))),
-        ("Trigo + argmax", dict(actions=np.argmax(probabilites["trigo"], axis=1))),
-        ("Trigo + tirage", dict(probabilites=probabilites["trigo"],
-                                rng=np.random.default_rng(args.seed + 1))),
+        ("Trigo + tirage", dict(probabilites=probabilites,
+                                rng=np.random.default_rng(args.seed))),
     ]
     parcours = []
     print(f"Meme depart pour tous : {env.angles(depart)}")
