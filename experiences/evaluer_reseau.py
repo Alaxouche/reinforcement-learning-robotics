@@ -137,9 +137,9 @@ def main():
         for nom, idx in groupes:
             stats_q = statistiques(q_couts[idx], limite)
             stats_r = statistiques(reseau_couts[idx], limite)
-            etiquette = f"{nom}\\n({len(idx)} états)"
+            etiquette = f"{nom}\n({len(idx)} états)"
             resultats.append((etiquette, stats_q, stats_r))
-            print(f"\\n{nom} : {len(idx)} etats initiaux")
+            print(f"\n{nom} : {len(idx)} etats initiaux")
             for methode, stats in [("Q-table", stats_q), ("Reseau", stats_r)]:
                 n, total, taux, cout = stats
                 print(f"  {methode:<9} : {n}/{total} | {taux:.2f} % | cout {cout:.3f}")
@@ -152,7 +152,7 @@ def main():
                f"Mouvements (échec = {limite + 1})",
                "4_comparaison_cout.png", (limite + 1) * 1.1)
 
-    print(f"\\nGraphiques et CSV : {DOSSIER_GRAPHIQUES}")
+    print(f"\nGraphiques et CSV : {DOSSIER_GRAPHIQUES}")
     if args.sans_affichage:
         plt.close("all")
     else:
