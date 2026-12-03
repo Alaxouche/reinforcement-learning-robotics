@@ -45,6 +45,31 @@ des trajectoires. Aucun jeu de test indépendant n'est encore défini.
 Le modèle est sauvegardé dans `experiences/modeles_reseau/bras_trigo.keras`.
 Relancer l'entraînement avant l'animation pour remplacer tout ancien modèle.
 
+## Évaluation du pilotage : Q-table contre réseau
+
+Après avoir entraîné le réseau à 400 époques :
+
+    py -m experiences.evaluer_reseau
+
+Le script charge le modèle sauvegardé (sans vérifier son nombre d'époques)
+et la Q-table de référence. Aucun paramètre n'est modifié. Il reproduit
+le partage 80/20 de l'entraînement avec la même graine et compare les deux
+politiques sur les mêmes états initiaux. Une trajectoire déterministe par
+départ pour Q, et 30 trajectoires indépendantes par départ pour le réseau
+(tirage softmax à chaque mouvement, graine 2026).
+Arrêt à la cible ou après 50 mouvements ; coût 51 en cas d'échec.
+Les groupes sont définis par les états initiaux : les trajectoires peuvent
+traverser des états des deux ensembles. La validation n'est pas un test
+indépendant, puisqu'elle a servi au choix du nombre d'époques.
+
+Dans `experiences/resultats_reseau/` :
+
+- `3_comparaison_reussite.png` : taux de réussite en entraînement, validation et global ;
+- `4_comparaison_cout.png` : coût moyen pénalisé pour les mêmes groupes ;
+- `comparaison_pilotage.csv` : résultats numériques et effectifs.
+
+Options : `--repetitions 100`, `--seed 2027`, `--sans-affichage`.
+
 ## Q-learning historique
 
     py -m experiences.suivi_apprentissage
