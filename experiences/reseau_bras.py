@@ -38,8 +38,8 @@ def creer_reseau():
     keras.utils.set_random_seed(GRAINE)
     reseau = keras.Sequential([
         keras.Input(shape=(4,)),
-        keras.layers.Dense(64, activation="relu"),
-        keras.layers.Dense(64, activation="relu"),
+        keras.layers.Dense(16, activation="relu"),
+        keras.layers.Dense(16, activation="relu"),
         keras.layers.Dense(9, activation="softmax"),
     ])
     reseau.compile(optimizer="adam",
