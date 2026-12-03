@@ -32,22 +32,36 @@ Le modèle sauvegardé est celui entraîné sur les 80 %, sans second entraînem
 Le minimum de la perte de validation est affiché à titre indicatif ;
 le modèle sauvegardé reste celui de la dernière époque.
 
-### Deux graphiques automatiques
+### Quatre graphiques automatiques
 
 Dans `experiences/resultats_reseau/` :
 
 1. `1_precision_entrainement.png` : accuracy d'entraînement et de validation ;
-2. `2_perte_entrainement.png` : loss d'entraînement et de validation.
+2. `2_perte_entrainement.png` : loss d'entraînement et de validation ;
+3. `3_evolution_cout.png` : coût moyen du pilotage en fonction des époques ;
+4. `4_evolution_reussite.png` : taux de réussite du pilotage en fonction des époques.
 
-Ces courbes mesurent l'imitation de la Q-table, pas le taux de réussite
-des trajectoires. Aucun jeu de test indépendant n'est encore défini.
+Les deux premières courbes mesurent l'imitation de la Q-table. Pour les deux
+suivantes, le réseau est évalué avant l'apprentissage (époque 0), puis toutes
+les 10 époques, sans modifier ses paramètres. À chaque mesure, 30 trajectoires
+par état initial sont simulées, soit 38 820 trajectoires. Les mêmes nombres
+aléatoires (graine 2026) sont réutilisés par trajectoire et par mouvement afin
+de faciliter la comparaison entre époques. Le coût vaut le nombre de mouvements
+si la cible est atteinte en 50 mouvements au plus, sinon 51. Les courbes
+distinguent les départs d'entraînement et de validation ; la ligne horizontale
+est la performance globale de la Q-table, calculée une seule fois.
+Le fichier `evolution_pilotage.csv` contient les résultats par époque, par
+politique et par ensemble (entraînement, validation, global), y compris les
+références Q propres à chaque ensemble. Aucun jeu de test indépendant n'est
+défini. Les trajectoires peuvent traverser les deux ensembles.
 
 Le modèle est sauvegardé dans `experiences/modeles_reseau/bras_trigo.keras`.
 Relancer l'entraînement avant l'animation pour remplacer tout ancien modèle.
 
-## Évaluation du pilotage : Q-table contre réseau
+## Évaluation finale complémentaire : Q-table contre réseau
 
-Après avoir entraîné le réseau à 400 époques :
+Après avoir entraîné le réseau à 400 époques, on peut aussi produire les
+histogrammes de comparaison finale sans relancer l'apprentissage :
 
     py -m experiences.evaluer_reseau
 
