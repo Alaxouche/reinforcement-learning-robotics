@@ -17,7 +17,7 @@ Chaque état est représenté par quatre entrées : cos(theta1), sin(theta1),
 cos(theta2), sin(theta2). L'étiquette est l'indice de la meilleure action
 `argmax(Q[s])` et non les neuf valeurs de Q.
 
-Le seul réseau conservé possède deux couches cachées de 64 neurones (ReLU)
+Le seul réseau conservé possède deux couches cachées de 16 neurones (ReLU)
 et neuf sorties softmax. Il utilise Adam et l'entropie croisée catégorielle.
 
 Les états sont mélangés (graine 42), puis répartis en 1035 exemples
