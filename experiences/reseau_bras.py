@@ -14,7 +14,6 @@ from experiences.animation_bras import creer_agent
 
 
 NB_EPOQUES_RESEAU = 150
-TAILLE_BATCH = 64
 PART_VALIDATION = 0.2
 GRAINE = 42
 
@@ -72,19 +71,21 @@ def main():
     print(f"Exemples : {len(idx_train)} entrainement | "
           f"{len(idx_val)} validation")
 
-    # 3. Un seul entrainement. La validation ne modifie pas les poids.
+    # 3. Gradient sur tous les etats d'entrainement : une mise a jour par epoque.
+    # La validation ne modifie pas les poids.
     reseau = creer_reseau()
     history = reseau.fit(
         X[idx_train], y[idx_train],
         validation_data=(X[idx_val], y[idx_val]),
         epochs=NB_EPOQUES_RESEAU,
-        batch_size=TAILLE_BATCH,
+        batch_size=len(idx_train),
+        validation_batch_size=len(idx_val),
         verbose=0,
     )
     h = history.history
 
-    _, accuracy_train = reseau.evaluate(X[idx_train], y[idx_train], verbose=0)
-    _, accuracy_val = reseau.evaluate(X[idx_val], y[idx_val], verbose=0)
+    _, accuracy_train = reseau.evaluate(X[idx_train], y[idx_train], batch_size=len(idx_train), verbose=0)
+    _, accuracy_val = reseau.evaluate(X[idx_val], y[idx_val], batch_size=len(idx_val), verbose=0)
     meilleure_epoque = int(np.argmin(h["val_loss"])) + 1
     print(f"Precision entrainement : {100 * accuracy_train:.2f} %")
     print(f"Precision validation : {100 * accuracy_val:.2f} %")
