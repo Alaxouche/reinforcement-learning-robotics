@@ -1,4 +1,4 @@
-"""Comparer deux objectifs d'apprentissage du meme acteur trigonometrique.
+"""Comparer trois objectifs d'apprentissage du meme acteur trigonometrique.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
 Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
@@ -17,6 +17,7 @@ from experiences.animation_bras import creer_agent
 
 NB_EPOQUES_RESEAU = 5000
 GRAINE = 42
+LAMBDA_H = 0.5
 
 DOSSIER = Path(__file__).resolve().parent
 CHEMIN_Q = DOSSIER / "q_tables" / "meilleure_q_9.npy"
@@ -96,8 +97,8 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
                   f"| Choix optimaux : {100 * self.taux[-1]:.2f} %", flush=True)
 
 
-def entrainer_acteur_q(reseau, X, q_etats):
-    """Partie 2 : maximiser la valeur Q esperee, avec Q figee.
+def entrainer_acteur_q(reseau, X, q_etats, lambda_h=0.0, nom="Acteur 2"):
+    """Maximiser la valeur Q esperee, avec regularisation entropique optionnelle.
 
     Les entrees restent les quatre valeurs trigonometriques.
     Les neuf valeurs Q interviennent uniquement dans la loss.
@@ -115,6 +116,12 @@ def entrainer_acteur_q(reseau, X, q_etats):
         with tf.GradientTape() as tape:
             p = reseau(X_tf, training=True)
             loss_etats = -tf.reduce_sum(p * Q_tf, axis=1)
+            if lambda_h > 0.0:
+                # H >= 0 ; minimiser -lambda * H encourage la diversite.
+                H = -tf.reduce_sum(
+                    p * tf.math.log(tf.clip_by_value(p, 1e-12, 1.0)), axis=1
+                )
+                loss_etats = loss_etats - lambda_h * H
             loss = tf.reduce_mean(loss_etats)
 
         gradients = tape.gradient(loss, reseau.trainable_variables)
@@ -128,7 +135,7 @@ def entrainer_acteur_q(reseau, X, q_etats):
         taux.append(taux_choix_optimaux(q_etats, actions))
         entropies.append(entropie_moyenne(p_apres))
         if (epoque + 1) % 500 == 0:
-            print(f"Acteur 2 | Epoque {epoque + 1}/{NB_EPOQUES_RESEAU} "
+            print(f"{nom} | Epoque {epoque + 1}/{NB_EPOQUES_RESEAU} "
                   f"| Loss : {pertes[-1]:.6f} "
                   f"| Choix optimaux : {100 * taux[-1]:.2f} %", flush=True)
 
@@ -183,10 +190,13 @@ def main():
     y = np.argmax(q_etats, axis=1)
     print(f"Entrainement sur {len(departs)} etats non terminaux")
 
-    # 2. Deux acteurs independants, memes poids AVANT tout apprentissage.
+    # 2. Trois acteurs independants, memes poids AVANT tout apprentissage.
     acteur1 = creer_reseau()
     acteur2 = creer_reseau(compiler=False)
-    acteur2.set_weights(acteur1.get_weights())
+    acteur3 = creer_reseau(compiler=False)
+    poids_initiaux = acteur1.get_weights()
+    acteur2.set_weights(poids_initiaux)
+    acteur3.set_weights(poids_initiaux)
 
     print("Partie 1 : apprentissage par entropie croisee", flush=True)
     suivi = SuiviChoixOptimaux(X, q_etats, y)
@@ -201,20 +211,33 @@ def main():
     print("Partie 2 : apprentissage par valeur Q esperee", flush=True)
     pertes2, taux2, normes2, entropies2 = entrainer_acteur_q(acteur2, X, q_etats)
 
+    print(f"Variante avec entropie : lambda = {LAMBDA_H}", flush=True)
+    pertes3, taux3, normes3, entropies3 = entrainer_acteur_q(
+        acteur3, X, q_etats, lambda_h=LAMBDA_H, nom="Acteur 3"
+    )
+
     # Borne inferieure de L2 pour une politique libre sur chaque etat.
     borne_l2 = -float(np.mean(np.max(q_etats, axis=1)))
+    # Borne propre a L3 : -lambda * logsumexp(Q/lambda) par etat.
+    q_max = np.max(q_etats, axis=1, keepdims=True)
+    log_somme = np.log(np.exp((q_etats - q_max) / LAMBDA_H).sum(axis=1))
+    borne_l3 = -float(np.mean(q_max[:, 0] + LAMBDA_H * log_somme))
     print(f"\nBorne theorique L2 : {borne_l2:.6f}")
+    print(f"Borne theorique L3 (lambda={LAMBDA_H}) : {borne_l3:.6f}")
     for nom, reseau, normes in [
         ("Acteur 1", acteur1, suivi.normes),
         ("Acteur 2", acteur2, normes2),
+        ("Acteur 3", acteur3, normes3),
     ]:
         p = np.asarray(reseau(X, training=False))
         l2 = -float(np.mean(np.sum(p * q_etats, axis=1)))
         actions = np.argmax(p, axis=1)
         erreurs = q_etats[np.arange(len(actions)), actions] < q_etats.max(axis=1)
         erreurs_confiantes = erreurs & (p.max(axis=1) >= 0.95)
-        print(f"{nom} | L2 finale : {l2:.6f} | Ecart a la borne : {l2 - borne_l2:.6f} "
-              f"| Entropie : {entropie_moyenne(p):.6f} nats "
+        H = entropie_moyenne(p)
+        l3 = l2 - LAMBDA_H * H
+        print(f"{nom} | L2 finale : {l2:.6f} | Ecart a la borne L2 : {l2 - borne_l2:.6f} "
+              f"| L3 finale : {l3:.6f} | Entropie : {H:.6f} nats "
               f"| Norme dernier gradient : {normes[-1]:.6e} "
               f"| Erreurs a confiance >= 95 % : {erreurs_confiantes.sum()}/{len(p)}")
 
@@ -222,8 +245,9 @@ def main():
     actions_q = np.argmax(q, axis=1)
     actions1 = np.argmax(np.asarray(acteur1(X_tous, training=False)), axis=1)
     actions2 = np.argmax(np.asarray(acteur2(X_tous, training=False)), axis=1)
-    noms = ["Q-table", "Acteur 1", "Acteur 2"]
-    politiques = [actions_q, actions1, actions2]
+    actions3 = np.argmax(np.asarray(acteur3(X_tous, training=False)), axis=1)
+    noms = ["Q-table", "Acteur 1", "Acteur 2", "Acteur 3"]
+    politiques = [actions_q, actions1, actions2, actions3]
     choix_optimaux = []
     retours_moyens = []
     couts_moyens = []
@@ -247,34 +271,42 @@ def main():
               f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
               f"({100 * reussites.mean():.2f} %)")
 
-    # 4. Sauvegarder les deux acteurs sans ecraser le modele de la partie 1.
+    # 4. Sauvegarder chaque acteur dans son propre fichier.
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     acteur1.save(DOSSIER_MODELES / "bras_trigo.keras")
     acteur2.save(DOSSIER_MODELES / "bras_trigo_q.keras")
+    acteur3.save(DOSSIER_MODELES / "bras_trigo_q_entropie.keras")
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
     ax.plot(epoques, 100 * np.asarray(taux2), label="Acteur 2 - Valeur Q esperee")
+    ax.plot(epoques, 100 * np.asarray(taux3), label=f"Acteur 3 - Q + entropie (lambda={LAMBDA_H})")
     ax.set(title="Taux de choix optimaux (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
     ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 
-    # Deux losses distinctes : leurs valeurs numeriques ne sont pas comparables.
+    # Chaque loss est tracee separement : objectifs differents.
     for pertes, titre, ylabel, fichier in [
         (history.history["loss"], "Partie 1 - Entropie croisee",
          "Loss L1", "2_perte_entrainement.png"),
         (pertes2, "Partie 2 - Valeur Q esperee negative",
          "Loss L2", "5_perte_acteur_q.png"),
+        (pertes3, f"Variante entropique - lambda={LAMBDA_H}",
+         "Loss L3", "9_perte_acteur_entropie.png"),
     ]:
         fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
         ax.plot(epoques, pertes, label="Loss")
         if fichier == "5_perte_acteur_q.png":
             ax.axhline(borne_l2, color="black", linestyle="--",
                        label=f"Borne theorique : {borne_l2:.4f}")
+            ax.legend()
+        elif fichier == "9_perte_acteur_entropie.png":
+            ax.axhline(borne_l3, color="black", linestyle="--",
+                       label=f"Borne theorique L3 : {borne_l3:.4f}")
             ax.legend()
         ax.set(title=titre, xlabel="Epoque", ylabel=ylabel)
         ax.grid(alpha=0.3)
@@ -290,7 +322,7 @@ def main():
          "Choix optimaux (%)", "6_choix_optimaux_final.png"),
     ]:
         fig, ax = plt.subplots(figsize=(7, 5), layout="constrained")
-        barres = ax.bar(noms, valeurs, color=["#3478c8", "#e78b28", "#329665"], width=0.5)
+        barres = ax.bar(noms, valeurs, color=["#3478c8", "#e78b28", "#329665", "#8959a8"], width=0.5)
         ax.bar_label(barres, fmt="%.3f", padding=4)
         ax.set(title=titre, ylabel=ylabel)
         ax.margins(y=0.15)
@@ -299,10 +331,11 @@ def main():
         ax.set_axisbelow(True)
         fig.savefig(DOSSIER_GRAPHIQUES / fichier, dpi=160)
 
-    # 6. Diagnostics de convergence des deux acteurs.
+    # 6. Diagnostics de convergence des trois acteurs.
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, suivi.normes, label="Acteur 1")
     ax.plot(epoques, normes2, label="Acteur 2")
+    ax.plot(epoques, normes3, label="Acteur 3")
     ax.set_yscale("symlog", linthresh=1e-8)
     ax.set(title="Norme globale du gradient avant chaque mise a jour",
            xlabel="Epoque", ylabel="Norme L2 du gradient (echelle symlog)")
@@ -313,6 +346,7 @@ def main():
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, suivi.entropies, label="Acteur 1")
     ax.plot(epoques, entropies2, label="Acteur 2")
+    ax.plot(epoques, entropies3, label="Acteur 3")
     ax.axhline(np.log(q_etats.shape[1]), color="black", linestyle="--",
                label="Entropie uniforme maximale")
     ax.set(title="Entropie moyenne des sorties Softmax apres chaque mise a jour",
@@ -322,7 +356,7 @@ def main():
     ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "8_entropie_softmax.png", dpi=160)
 
-    print(f"\n8 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
+    print(f"\n9 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
     plt.show()
 
 
