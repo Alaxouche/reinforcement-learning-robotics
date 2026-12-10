@@ -1,49 +1,51 @@
 # Reinforcement Learning Robotics
 
-## Étude : imiter la Q-table avec un réseau Keras
+## Partie 1 — Imiter la politique de la Q-table
 
 La Q-table de référence est dans `experiences/q_tables/meilleure_q_9.npy`.
-Le script la charge sans la modifier ni relancer le Q-learning.
+Elle est chargée sans être modifiée ni relancer le Q-learning.
 
 Depuis la racine du dépôt :
 
     py -m pip install -r requirements.txt
     py -m experiences.reseau_bras
 
-### Protocole expérimental
+### Apprentissage de l'acteur
 
-Les 1294 états non terminaux du bras constituent les exemples supervisés.
+Les 1294 états non terminaux du bras constituent tous les exemples supervisés.
 Chaque état est représenté par quatre entrées : cos(theta1), sin(theta1),
-cos(theta2), sin(theta2). L'étiquette est l'indice de la meilleure action
-`argmax(Q[s])` et non les neuf valeurs de Q.
+cos(theta2), sin(theta2). L'étiquette est une action optimale choisie par
+`argmax(Q[s])`.
 
-Le seul réseau conservé possède deux couches cachées de 16 neurones (ReLU)
-et neuf sorties softmax. Il utilise Adam et l'entropie croisée catégorielle.
+Architecture : 4 entrées, deux couches cachées de 16 neurones (ReLU),
+9 sorties Softmax. Optimiseur Adam, graine 42, 400 époques, gradient complet
+(une mise à jour par époque sur tous les états).
+La perte par état est L1 = -log(p(a*)), moyennée sur tous les exemples.
 
-Les états sont mélangés (graine 42), puis répartis en 1035 exemples
-d'entraînement (80 %) et 259 exemples de validation (20 %).
-L'entraînement dure 400 époques. À chaque époque, le gradient est calculé
-sur les 1035 états d'entraînement en une seule fois (gradient complet),
-puis Adam effectue une seule mise à jour des paramètres, soit 400 au total.
-La loss et l'accuracy d'entraînement de Keras sont mesurées avant cette
-mise à jour ; les mesures de validation sont calculées après.
-Les états de validation ne servent jamais à modifier les poids.
-Le modèle sauvegardé est celui entraîné sur les 80 %, sans second entraînement.
-Le minimum de la perte de validation est affiché à titre indicatif ;
-le modèle sauvegardé reste celui de la dernière époque.
+### Évaluation
 
-### Deux graphiques automatiques
+- Taux de choix optimaux : l'action gloutonne du réseau est correcte si sa
+  valeur Q est égale au maximum de la ligne, y compris en cas d'ex aequo.
+- Retour moyen par épisode : un épisode par état initial non terminal, pour
+  chacune des deux politiques gloutonnes (argmax de Q ou de p).
+- Les récompenses réelles sont obtenues via l'environnement. Le retour est
+  G = somme des gamma^t * r_t, avec gamma = 0.95 (paramètre de l'agent).
+- Arrêt à la cible ou après 50 mouvements, sans arrêt anticipé des boucles.
+- Le taux de réussite est affiché en complément.
+
+Les résultats portent sur les états utilisés pour l'apprentissage, et non
+sur un test indépendant.
+
+### Sorties
 
 Dans `experiences/resultats_reseau/` :
 
-1. `1_precision_entrainement.png` : accuracy d'entraînement et de validation ;
-2. `2_perte_entrainement.png` : loss d'entraînement et de validation.
-
-Ces courbes mesurent l'imitation de la Q-table, pas le taux de réussite
-des trajectoires. Aucun jeu de test indépendant n'est encore défini.
+1. `1_precision_entrainement.png` : taux de choix optimaux, ex aequo acceptés ;
+2. `2_perte_entrainement.png` : entropie croisée.
 
 Le modèle est sauvegardé dans `experiences/modeles_reseau/bras_trigo.keras`.
-Relancer l'entraînement avant l'animation pour remplacer tout ancien modèle.
+L'animation historique ci-dessous reste probabiliste ; l'évaluation de la
+partie 1, elle, est exclusivement gloutonne.
 
 ## Q-learning historique
 
