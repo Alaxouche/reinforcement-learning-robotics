@@ -15,7 +15,7 @@ import tensorflow as tf
 from experiences.animation_bras import creer_agent
 
 
-NB_EPOQUES_RESEAU = 5000
+NB_EPOQUES_RESEAU = 500
 GRAINE = 42
 LAMBDA_H = 0.5
 
