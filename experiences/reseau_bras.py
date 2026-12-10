@@ -4,7 +4,6 @@
 La Q-table est chargee sans etre modifiee ni recalculee.
 """
 
-import csv
 from pathlib import Path
 
 import keras
@@ -12,14 +11,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from experiences.animation_bras import creer_agent
-from experiences.evaluer_reseau import couts_q, couts_reseau, statistiques
-from experiences.suivi_apprentissage import preparer_transitions
 
 
 NB_EPOQUES_RESEAU = 400
-INTERVALLE_PILOTAGE = 10
-REPETITIONS_PILOTAGE = 30
-GRAINE_PILOTAGE = 2026
 PART_VALIDATION = 0.2
 GRAINE = 42
 
@@ -53,105 +47,6 @@ def creer_reseau():
     return reseau
 
 
-class SuiviPilotage(keras.callbacks.Callback):
-    """Evaluer la politique probabiliste sans modifier le reseau."""
-
-    def __init__(self, env, q, departs, idx_train, idx_val, max_pas):
-        super().__init__()
-        self.departs = departs
-        self.cibles = env.etats_objectif
-        self.max_pas = max_pas
-        self.transitions = np.asarray(preparer_transitions(env), dtype=int)
-        self.X = transformer_angles(
-            np.asarray([env.angles(s) for s in range(env.nb_etats)])
-        )
-        self.groupes = {
-            "Entraînement": idx_train,
-            "Validation": idx_val,
-            "Global": np.arange(len(departs)),
-        }
-        couts = couts_q(departs, self.transitions, self.cibles, max_pas, q)
-        self.reference = {
-            nom: statistiques(couts[idx], max_pas)
-            for nom, idx in self.groupes.items()
-        }
-        self.mesures = []
-
-    def mesurer(self, epoque):
-        # Prediction de tous les etats : une trajectoire peut traverser les
-        # deux ensembles. La repartition concerne uniquement le depart.
-        p = np.asarray(self.model(self.X, training=False), dtype=float)
-        if p.shape != self.transitions.shape or not np.isfinite(p).all() or (p < 0).any():
-            raise ValueError("Probabilites du reseau invalides.")
-        sommes = p.sum(axis=1, keepdims=True)
-        if (sommes <= 0).any():
-            raise ValueError("Probabilites du reseau nulles.")
-        p /= sommes
-        # Memes tirages uniformes par trajectoire et par pas a chaque mesure.
-        couts = couts_reseau(
-            self.departs, self.transitions, self.cibles, self.max_pas, p,
-            REPETITIONS_PILOTAGE, np.random.default_rng(GRAINE_PILOTAGE)
-        )
-        stats = {nom: statistiques(couts[idx], self.max_pas)
-                 for nom, idx in self.groupes.items()}
-        self.mesures.append((epoque, stats))
-        print(f"Pilotage {epoque:>3}/{NB_EPOQUES_RESEAU} | "
-              f"train : cout {stats['Entraînement'][3]:.3f}, "
-              f"{stats['Entraînement'][2]:.2f} % | "
-              f"val : cout {stats['Validation'][3]:.3f}, "
-              f"{stats['Validation'][2]:.2f} %", flush=True)
-
-    def on_train_begin(self, logs=None):
-        self.mesurer(0)
-
-    def on_epoch_end(self, epoch, logs=None):
-        numero = epoch + 1
-        if numero % INTERVALLE_PILOTAGE == 0 or numero == NB_EPOQUES_RESEAU:
-            self.mesurer(numero)
-
-    def sauvegarder(self):
-        """Deux courbes et les resultats numeriques de chaque evaluation."""
-        chemin = DOSSIER_GRAPHIQUES / "evolution_pilotage.csv"
-        with chemin.open("w", newline="", encoding="utf-8-sig") as fichier:
-            writer = csv.writer(fichier, delimiter=";")
-            writer.writerow(["epoque", "ensemble", "politique", "etats_initiaux",
-                             "reussites", "trajectoires", "taux_reussite_pct",
-                             "cout_moyen_penalise"])
-            for epoque, stats in self.mesures:
-                for nom, idx in self.groupes.items():
-                    for politique, valeurs in [
-                        ("Q-table", self.reference[nom]), ("Reseau", stats[nom])
-                    ]:
-                        n, total, taux, cout = valeurs
-                        writer.writerow([epoque, nom, politique, len(idx), n,
-                                         total, f"{taux:.6f}", f"{cout:.6f}"])
-
-        epoques = [epoque for epoque, _ in self.mesures]
-        for indice, titre, ylabel, nom_fichier, maximum in [
-            (3, "Evolution du coût moyen du pilotage",
-             f"Coût moyen (échec = {self.max_pas + 1})",
-             "3_evolution_cout.png", self.max_pas + 1),
-            (2, "Evolution du taux de réussite du pilotage",
-             "Cible atteinte (%)", "4_evolution_reussite.png", 100),
-        ]:
-            fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-            for nom, couleur, style in [
-                ("Entraînement", "#3478c8", "-"),
-                ("Validation", "#e78b28", "--"),
-            ]:
-                ax.plot(epoques, [stats[nom][indice] for _, stats in self.mesures],
-                        label=f"Réseau - {nom.lower()}", color=couleur,
-                        linestyle=style, marker=".", markersize=4)
-            ref = self.reference["Global"][indice]
-            ax.axhline(ref, color="#16803c", linestyle=":",
-                       label=f"Q-table (global) : {ref:.3f}")
-            ax.set(title=titre, xlabel="Epoque", ylabel=ylabel,
-                   xlim=(0, NB_EPOQUES_RESEAU), ylim=(0, maximum * 1.04))
-            ax.grid(alpha=0.3)
-            ax.legend()
-            fig.savefig(DOSSIER_GRAPHIQUES / nom_fichier, dpi=160)
-
-
 def main():
     # 1. Charger la Q-table et les etats non terminaux.
     if not CHEMIN_Q.is_file():
@@ -179,14 +74,12 @@ def main():
     # 3. Gradient sur tous les etats d'entrainement : une mise a jour par epoque.
     # La validation ne modifie pas les poids.
     reseau = creer_reseau()
-    suivi = SuiviPilotage(env, q, departs, idx_train, idx_val, agent.max_pas)
     history = reseau.fit(
         X[idx_train], y[idx_train],
         validation_data=(X[idx_val], y[idx_val]),
         epochs=NB_EPOQUES_RESEAU,
         batch_size=len(idx_train),
         validation_batch_size=len(idx_val),
-        callbacks=[suivi],
         verbose=0,
     )
     h = history.history
@@ -202,7 +95,7 @@ def main():
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     reseau.save(DOSSIER_MODELES / "bras_trigo.keras")
 
-    # 4. Courbes d'apprentissage et de pilotage.
+    # 4. Seuls les deux graphiques d'apprentissage sont conserves.
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, len(h["loss"]) + 1)
 
@@ -226,8 +119,7 @@ def main():
     ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "2_perte_entrainement.png", dpi=160)
 
-    suivi.sauvegarder()
-    print(f"4 graphiques et CSV enregistres dans : {DOSSIER_GRAPHIQUES}")
+    print(f"2 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
     plt.show()
 
 
