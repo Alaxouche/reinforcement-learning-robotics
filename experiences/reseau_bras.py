@@ -1,7 +1,7 @@
 """Apprentissage supervise de la Q-table : un seul reseau trigonometrique.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
-Evaluation des actions optimales et du retour des politiques gloutonnes.
+Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
 La Q-table est chargee sans etre modifiee ni recalculee.
 """
 
@@ -71,16 +71,18 @@ def evaluer_politique(env, departs, actions, gamma, max_pas):
     """Un episode glouton par depart, sans apprentissage ni exploration.
 
     G = r_0 + gamma*r_1 + ... ; les recompenses viennent de env.step.
+    Cout = nombre de mouvements si succes, max_pas + 1 sinon.
     Un echec est joue jusqu'a max_pas, meme en cas de boucle.
     """
     retours = []
     reussites = []
+    couts = []
     for depart in departs:
         etat = env.reset(etat_depart=int(depart))
         G = 0.0
         facteur = 1.0
         termine = False
-        for _ in range(max_pas):
+        for mouvement in range(1, max_pas + 1):
             action = int(actions[etat])
             etat, recompense, termine = env.step(action)
             G += facteur * recompense
@@ -89,7 +91,8 @@ def evaluer_politique(env, departs, actions, gamma, max_pas):
                 break
         retours.append(G)
         reussites.append(termine)
-    return np.asarray(retours), np.asarray(reussites)
+        couts.append(mouvement if termine else max_pas + 1)
+    return np.asarray(retours), np.asarray(reussites), np.asarray(couts)
 
 
 def main():
@@ -134,15 +137,21 @@ def main():
     print(f"Choix optimaux du reseau : {nb_optimaux}/{len(departs)} "
           f"({100 * taux:.2f} %)")
 
-    # 4. Comparer les retours des deux politiques gloutonnes.
+    # 4. Comparer les retours et les couts des deux politiques gloutonnes.
     # Memes etats initiaux, meme environnement et meme duree maximale.
     print(f"\nEvaluation : {len(departs)} episodes par politique "
           f"| gamma = {agent.gamma} | max_pas = {agent.max_pas}")
-    for nom, actions in [("Q-table", actions_q), ("Reseau", actions_reseau)]:
-        retours, reussites = evaluer_politique(
+    noms = ["Q-table", "Reseau"]
+    retours_moyens = []
+    couts_moyens = []
+    for nom, actions in zip(noms, [actions_q, actions_reseau]):
+        retours, reussites, couts = evaluer_politique(
             env, departs, actions, agent.gamma, agent.max_pas
         )
+        retours_moyens.append(float(retours.mean()))
+        couts_moyens.append(float(couts.mean()))
         print(f"{nom:8s} | Retour moyen : {retours.mean():.6f} "
+              f"| Cout moyen : {couts.mean():.6f} "
               f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
               f"({100 * reussites.mean():.2f} %)")
 
@@ -166,7 +175,24 @@ def main():
     ax.grid(alpha=0.3)
     fig.savefig(DOSSIER_GRAPHIQUES / "2_perte_entrainement.png", dpi=160)
 
-    print(f"\n2 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
+    # 6. Comparaison finale : deux indicateurs, sans axe des epoques.
+    for valeurs, titre, ylabel, fichier in [
+        (couts_moyens, "Cout moyen par episode (a minimiser)",
+         "Nombre moyen de mouvements (echec = 51)", "3_cout_moyen.png"),
+        (retours_moyens, "Retour moyen par episode (a maximiser)",
+         "Retour moyen actualise", "4_retour_moyen.png"),
+    ]:
+        fig, ax = plt.subplots(figsize=(7, 5), layout="constrained")
+        barres = ax.bar(noms, valeurs, color=["#3478c8", "#e78b28"], width=0.5)
+        ax.bar_label(barres, fmt="%.3f", padding=4)
+        ax.set(title=titre, ylabel=ylabel)
+        ax.margins(y=0.15)
+        ax.axhline(0, color="black", linewidth=0.7)
+        ax.grid(axis="y", alpha=0.3)
+        ax.set_axisbelow(True)
+        fig.savefig(DOSSIER_GRAPHIQUES / fichier, dpi=160)
+
+    print(f"\n4 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
     plt.show()
 
 
