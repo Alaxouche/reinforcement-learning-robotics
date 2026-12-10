@@ -15,7 +15,7 @@ import tensorflow as tf
 from experiences.animation_bras import creer_agent
 
 
-NB_EPOQUES_RESEAU = 5000
+NB_EPOQUES_RESEAU = 1000
 GRAINE = 42
 TEMPERATURE_Q = 1.0
 
