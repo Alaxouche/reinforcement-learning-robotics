@@ -1,7 +1,7 @@
 """Comparer trois objectifs d'apprentissage du meme acteur trigonometrique.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
-Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
+Evaluation des choix optimaux par argmax et du pilotage par tirage probabiliste.
 La Q-table est chargee sans etre modifiee ni recalculee.
 """
 
@@ -18,6 +18,8 @@ from experiences.animation_bras import creer_agent
 NB_EPOQUES_RESEAU = 1000
 GRAINE = 42
 TEMPERATURE_Q = 1.0
+NB_REPETITIONS_EVAL = 30
+GRAINE_EVAL = 12345
 
 DOSSIER = Path(__file__).resolve().parent
 CHEMIN_Q = DOSSIER / "q_tables" / "meilleure_q_9.npy"
@@ -148,31 +150,44 @@ def entrainer_acteur_q(reseau, X, q_etats):
     return pertes, taux, normes, entropies
 
 
-def evaluer_politique(env, departs, actions, gamma, max_pas):
-    """Un episode glouton par depart, sans apprentissage ni exploration.
+def evaluer_politique(env, departs, politique, gamma, max_pas, probabiliste=False):
+    """Q-table : argmax ; acteur : nouveau tirage a chaque mouvement.
 
-    G = r_0 + gamma*r_1 + ... ; les recompenses viennent de env.step.
-    Cout = nombre de mouvements si succes, max_pas + 1 sinon.
-    Un echec est joue jusqu'a max_pas, meme en cas de boucle.
+    Meme horizon et meme cout d'echec. Pas d'apprentissage durant le rejeu.
+    Plusieurs episodes par depart pour estimer les moyennes stochastiques.
     """
     retours = []
     reussites = []
     couts = []
+    repetitions = NB_REPETITIONS_EVAL if probabiliste else 1
+    rng = np.random.default_rng(GRAINE_EVAL)
+    if probabiliste:
+        p = np.asarray(politique, dtype=np.float64)
+        if p.shape != (env.nb_etats, env.nb_actions) or not np.isfinite(p).all() or np.any(p < 0) or np.any(p.sum(axis=1) <= 0):
+            raise ValueError("Probabilites invalides.")
+        p = p / p.sum(axis=1, keepdims=True)
+        cumul = np.cumsum(p, axis=1)
+        cumul[:, -1] = 1.0
+
     for depart in departs:
-        etat = env.reset(etat_depart=int(depart))
-        G = 0.0
-        facteur = 1.0
-        termine = False
-        for mouvement in range(1, max_pas + 1):
-            action = int(actions[etat])
-            etat, recompense, termine = env.step(action)
-            G += facteur * recompense
-            facteur *= gamma
-            if termine:
-                break
-        retours.append(G)
-        reussites.append(termine)
-        couts.append(mouvement if termine else max_pas + 1)
+        for _ in range(repetitions):
+            etat = env.reset(etat_depart=int(depart))
+            G = 0.0
+            facteur = 1.0
+            termine = False
+            for mouvement in range(1, max_pas + 1):
+                if probabiliste:
+                    action = int(np.searchsorted(cumul[etat], rng.random(), side="right"))
+                else:
+                    action = int(politique[etat])
+                etat, recompense, termine = env.step(action)
+                G += facteur * recompense
+                facteur *= gamma
+                if termine:
+                    break
+            retours.append(G)
+            reussites.append(termine)
+            couts.append(mouvement if termine else max_pas + 1)
     return np.asarray(retours), np.asarray(reussites), np.asarray(couts)
 
 
@@ -249,34 +264,44 @@ def main():
               f"| Norme dernier gradient : {normes[-1]:.6e} "
               f"| Erreurs a confiance >= 95 % : {erreurs_confiantes.sum()}/{len(p)}")
 
-    # 3. Politiques finales gloutonnes : aucune mise a jour ni tirage.
+    # 3. Q-table gloutonne ; acteurs probabilistes (nouveau tirage a chaque pas).
     actions_q = np.argmax(q, axis=1)
-    actions1 = np.argmax(np.asarray(acteur1(X_tous, training=False)), axis=1)
-    actions2 = np.argmax(np.asarray(acteur2(X_tous, training=False)), axis=1)
-    actions3 = np.argmax(np.asarray(acteur3(X_tous, training=False)), axis=1)
+    p1 = np.asarray(acteur1(X_tous, training=False))
+    p2 = np.asarray(acteur2(X_tous, training=False))
+    p3 = np.asarray(acteur3(X_tous, training=False))
     noms = ["Q-table", "Acteur 1", "Acteur 2", "Acteur 3"]
-    politiques = [actions_q, actions1, actions2, actions3]
+    politiques = [actions_q, p1, p2, p3]
     choix_optimaux = []
     retours_moyens = []
     couts_moyens = []
-    print(f"\nEvaluation : {len(departs)} episodes par politique "
+    masque_optimal = q_etats == q_etats.max(axis=1, keepdims=True)
+    print(f"\nEvaluation : {len(departs)} departs | Q-table : 1 episode/depart "
+          f"| Acteurs : {NB_REPETITIONS_EVAL} episodes/depart "
           f"| gamma = {agent.gamma} | max_pas = {agent.max_pas}")
 
-    for nom, actions in zip(noms, politiques):
-        nb_optimaux = np.count_nonzero(
-            q[departs, actions[departs]] == q_etats.max(axis=1)
-        )
+    for indice, (nom, politique) in enumerate(zip(noms, politiques)):
+        probabiliste = indice != 0
+        # Argmax conserve uniquement comme diagnostic de classification.
+        actions = np.argmax(politique, axis=1) if probabiliste else politique
+        nb_optimaux = np.count_nonzero(masque_optimal[np.arange(len(departs)), actions[departs]])
         taux = 100 * nb_optimaux / len(departs)
         choix_optimaux.append(taux)
+        if probabiliste:
+            p_depart = politique[departs].astype(np.float64)
+            p_depart /= p_depart.sum(axis=1, keepdims=True)
+            taux_tirage = 100 * np.mean(np.sum(p_depart * masque_optimal, axis=1))
+        else:
+            taux_tirage = taux
         retours, reussites, couts = evaluer_politique(
-            env, departs, actions, agent.gamma, agent.max_pas
+            env, departs, politique, agent.gamma, agent.max_pas, probabiliste
         )
         retours_moyens.append(float(retours.mean()))
         couts_moyens.append(float(couts.mean()))
-        print(f"{nom:8s} | Choix optimaux : {nb_optimaux}/{len(departs)} "
-              f"({taux:.2f} %) | Retour moyen : {retours.mean():.6f} "
+        print(f"{nom:8s} | Choix optimaux (argmax) : {taux:.2f} % "
+              f"| Probabilite moyenne de tirer une action optimale : {taux_tirage:.2f} % "
+              f"| Retour moyen : {retours.mean():.6f} "
               f"| Cout moyen : {couts.mean():.6f} "
-              f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
+              f"| Cibles atteintes : {reussites.sum()}/{len(reussites)} "
               f"({100 * reussites.mean():.2f} %)")
 
     # 4. Sauvegarder les trois acteurs dans des fichiers distincts.
@@ -291,7 +316,7 @@ def main():
     ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
     ax.plot(epoques, 100 * np.asarray(taux2), label="Acteur 2 - Valeur Q esperee")
     ax.plot(epoques, 100 * np.asarray(suivi3.taux), label="Acteur 3 - Cible Softmax Q")
-    ax.set(title="Taux de choix optimaux (ex aequo acceptes)",
+    ax.set(title="Taux de choix optimaux par argmax (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
     ax.legend()
@@ -322,11 +347,11 @@ def main():
 
     # 5. Comparaisons finales apres apprentissage, sans axe des epoques.
     for valeurs, titre, ylabel, fichier in [
-        (couts_moyens, "Cout moyen par episode (a minimiser)",
+        (couts_moyens, "Cout moyen par episode (acteurs : tirage)",
          f"Cout moyen (echec = {agent.max_pas + 1})", "3_cout_moyen.png"),
-        (retours_moyens, "Retour moyen par episode (a maximiser)",
+        (retours_moyens, "Retour moyen par episode (acteurs : tirage)",
          "Retour moyen actualise", "4_retour_moyen.png"),
-        (choix_optimaux, "Taux de choix optimaux final",
+        (choix_optimaux, "Taux de choix optimaux final (argmax, diagnostic)",
          "Choix optimaux (%)", "6_choix_optimaux_final.png"),
     ]:
         fig, ax = plt.subplots(figsize=(7, 5), layout="constrained")
