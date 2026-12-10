@@ -31,6 +31,8 @@ La perte par état est L1 = -log(p(a*)), moyennée sur tous les exemples.
 - Les récompenses réelles sont obtenues via l'environnement. Le retour est
   G = somme des gamma^t * r_t, avec gamma = 0.95 (paramètre de l'agent).
 - Arrêt à la cible ou après 50 mouvements, sans arrêt anticipé des boucles.
+- Coût moyen par épisode : nombre de mouvements si la cible est atteinte,
+  51 en cas d'échec. Les deux politiques sont comparées sur les mêmes départs.
 - Le taux de réussite est affiché en complément.
 
 Les résultats portent sur les états utilisés pour l'apprentissage, et non
@@ -41,7 +43,12 @@ sur un test indépendant.
 Dans `experiences/resultats_reseau/` :
 
 1. `1_precision_entrainement.png` : taux de choix optimaux, ex aequo acceptés ;
-2. `2_perte_entrainement.png` : entropie croisée.
+2. `2_perte_entrainement.png` : entropie croisée ;
+3. `3_cout_moyen.png` : comparaison finale du coût moyen (à minimiser) ;
+4. `4_retour_moyen.png` : comparaison finale du retour moyen actualisé (à maximiser).
+
+Les deux derniers graphiques sont des diagrammes en barres Q-table/réseau,
+calculés uniquement après l'apprentissage, et non en fonction des époques.
 
 Le modèle est sauvegardé dans `experiences/modeles_reseau/bras_trigo.keras`.
 L'animation historique ci-dessous reste probabiliste ; l'évaluation de la
