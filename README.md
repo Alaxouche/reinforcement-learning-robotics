@@ -39,10 +39,14 @@ Les trois pertes sont moyennées sur les 1294 états. Une mise à jour par époq
 
 ### Évaluation
 
-- Taux de choix optimaux : l'action gloutonne du réseau est correcte si sa
-  valeur Q est égale au maximum de la ligne, y compris en cas d'ex aequo.
-- Retour moyen par épisode : un épisode par état initial non terminal, pour
-  chacune des quatre politiques gloutonnes (argmax de Q ou de p).
+- Taux de choix optimaux : diagnostic de classification par argmax, ex aequo acceptés.
+  Le terminal affiche aussi la probabilité moyenne de tirer une action optimale.
+- Pilotage : la Q-table choisit argmax(Q) ; les trois acteurs tirent une nouvelle
+  action selon leurs neuf probabilités à chaque mouvement, même en revisitant un état.
+- Retour moyen par épisode : un épisode par départ pour la Q-table et 30 épisodes
+  par départ pour chaque acteur (38 820 épisodes par acteur). Le nombre de répétitions
+  NB_REPETITIONS_EVAL et la graine GRAINE_EVAL sont modifiables dans le script.
+  Les trois acteurs utilisent la même graine d'évaluation.
 - Les récompenses réelles sont obtenues via l'environnement. Le retour est
   G = somme des gamma^t * r_t, avec gamma = 0.95 (paramètre de l'agent).
 - Arrêt à la cible ou après 50 mouvements, sans arrêt anticipé des boucles.
@@ -57,12 +61,12 @@ sur un test indépendant.
 
 Dans `experiences/resultats_reseau/` :
 
-1. `1_precision_entrainement.png` : taux de choix optimaux des trois acteurs, ex aequo acceptés ;
+1. `1_precision_entrainement.png` : taux de choix optimaux des trois acteurs par argmax, ex aequo acceptés ;
 2. `2_perte_entrainement.png` : entropie croisée de l'acteur 1 ;
 3. `3_cout_moyen.png` : comparaison finale du coût moyen (à minimiser) ;
 4. `4_retour_moyen.png` : comparaison finale du retour moyen actualisé (à maximiser) ;
 5. `5_perte_acteur_q.png` : perte L2 de l'acteur 2 et borne théorique ;
-6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux ;
+6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux par argmax (diagnostic) ;
 7. `7_norme_gradients.png` : norme globale L2 du gradient de chaque loss avant chaque mise à jour ;
 8. `8_entropie_softmax.png` : entropie moyenne des probabilités Softmax après chaque mise à jour ;
 9. `9_perte_acteur_soft.png` : entropie croisée de l'acteur 3 et borne théorique H(q).
@@ -87,7 +91,7 @@ Modèles sauvegardés dans `experiences/modeles_reseau/` :
 - `bras_trigo_q_soft.keras` : acteur 3, imitation de la distribution Softmax Q.
 
 L'animation historique ci-dessous reste probabiliste et utilise l'acteur 1 ;
-l'évaluation finale des trois acteurs est exclusivement gloutonne.
+l'évaluation finale du pilotage des trois acteurs est également probabiliste.
 
 ## Q-learning historique
 
