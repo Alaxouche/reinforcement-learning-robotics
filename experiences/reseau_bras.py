@@ -1,4 +1,4 @@
-"""Comparer deux acteurs : cible dure et cible probabiliste issue de Q.
+"""Comparer deux acteurs : entropie croisee seule et avec penalite Q.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
 Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
@@ -17,7 +17,7 @@ from experiences.animation_bras import creer_agent
 
 NB_EPOQUES_RESEAU = 500
 GRAINE = 42
-TEMPERATURE_Q = 0.5
+LAMBDA_Q = 0.5
 
 DOSSIER = Path(__file__).resolve().parent
 CHEMIN_Q = DOSSIER / "q_tables" / "meilleure_q_9.npy"
@@ -47,13 +47,32 @@ def creer_reseau(loss):
     return reseau
 
 
-def cibles_probabilistes(q_etats, temperature):
-    """Distribution cible softmax(Q/T), calculee une fois avec Q figee."""
-    if not np.isfinite(temperature) or temperature <= 0:
-        raise ValueError("La temperature doit etre strictement positive.")
-    z = (q_etats - np.max(q_etats, axis=1, keepdims=True)) / temperature
-    poids = np.exp(z)
-    return (poids / poids.sum(axis=1, keepdims=True)).astype("float32")
+def cibles_penalite_q(q_etats):
+    """Les neuf regrets Qmax - Q, non negatifs, calcules une seule fois."""
+    return (np.max(q_etats, axis=1, keepdims=True) - q_etats).astype("float32")
+
+
+@keras.saving.register_keras_serializable(package="robotique")
+class EntropieCroiseePenaliteQ(keras.losses.Loss):
+    """L = -log(p(a*)) + lambda_q * somme_a p(a) * (Qmax - Q(a))."""
+
+    def __init__(self, lambda_q=0.5, reduction="sum_over_batch_size",
+                 name="entropie_croisee_penalite_q", **kwargs):
+        super().__init__(reduction=reduction, name=name, **kwargs)
+        self.lambda_q = float(lambda_q)
+        if not np.isfinite(self.lambda_q) or self.lambda_q < 0:
+            raise ValueError("lambda_q doit etre fini et positif ou nul.")
+
+    def call(self, y_true, p):
+        # Cible : indice de l'action optimale, puis neuf regrets.
+        actions = tf.cast(y_true[:, 0], tf.int64)
+        regrets = tf.cast(y_true[:, 1:], p.dtype)
+        ce = keras.losses.sparse_categorical_crossentropy(actions, p)
+        penalite = tf.reduce_sum(p * regrets, axis=-1)
+        return ce + self.lambda_q * penalite
+
+    def get_config(self):
+        return {**super().get_config(), "lambda_q": self.lambda_q}
 
 
 def taux_choix_optimaux(q_etats, actions):
@@ -82,7 +101,7 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
 
     @tf.function
     def norme_gradient(self):
-        # Meme entropie croisee moyenne que dans fit ; pas de mise a jour ici.
+        # Meme loss moyenne que dans fit ; pas de mise a jour ici.
         with tf.GradientTape() as tape:
             p = self.model(self.X, training=True)
             loss = self.model.loss(self.y, p)
@@ -152,10 +171,11 @@ def main():
     print(f"Entrainement sur {len(departs)} etats non terminaux")
 
     # 2. Meme architecture, memes poids initiaux, deux Adam independants.
-    # Acteur 1 : une action cible ; acteur 2 : les neuf valeurs Q en cible.
-    y_soft = cibles_probabilistes(q_etats, TEMPERATURE_Q)
+    # Acteur 1 : une action cible ; acteur 2 : meme action + neuf regrets.
+    regrets = cibles_penalite_q(q_etats)
+    y_q = np.column_stack([y, regrets]).astype("float32")
     acteur1 = creer_reseau(keras.losses.SparseCategoricalCrossentropy())
-    acteur2 = creer_reseau(keras.losses.CategoricalCrossentropy())
+    acteur2 = creer_reseau(EntropieCroiseePenaliteQ(lambda_q=LAMBDA_Q))
     acteur2.set_weights(acteur1.get_weights())
 
     print("Acteur 1 : entropie croisee avec cible dure", flush=True)
@@ -165,19 +185,18 @@ def main():
         callbacks=[suivi], verbose=0,
     )
 
-    print(f"Acteur 2 : entropie croisee avec softmax(Q/T), T={TEMPERATURE_Q}", flush=True)
-    suivi2 = SuiviChoixOptimaux(X, q_etats, y_soft, "Acteur 2")
+    print(f"Acteur 2 : entropie croisee + penalite Q, lambda={LAMBDA_Q}", flush=True)
+    suivi2 = SuiviChoixOptimaux(X, q_etats, y_q, "Acteur 2")
     history2 = acteur2.fit(
-        X, y_soft, epochs=NB_EPOQUES_RESEAU, batch_size=len(X),
+        X, y_q, epochs=NB_EPOQUES_RESEAU, batch_size=len(X),
         callbacks=[suivi2], verbose=0,
     )
 
-    # La nouvelle loss de l'acteur 2 a pour borne l'entropie des cibles.
-    borne_ce2 = entropie_moyenne(y_soft)
+    # Les deux termes de la nouvelle loss sont positifs ou nuls.
     # Indicateurs Q communs aux deux acteurs, distincts des losses entrainees.
     q_max = np.max(q_etats, axis=1)
     borne_q = -float(np.mean(q_max))
-    print(f"\nBorne entropie croisee acteur 2 : {borne_ce2:.6f}")
+    print("\nBorne theorique loss acteur 2 : 0")
     print(f"Borne valeur Q esperee negative : {borne_q:.6f}")
     for nom, reseau, traces in [
         ("Acteur 1", acteur1, suivi),
@@ -227,13 +246,13 @@ def main():
     # 4. Sauvegarder chaque acteur dans son propre fichier.
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     acteur1.save(DOSSIER_MODELES / "bras_trigo.keras")
-    acteur2.save(DOSSIER_MODELES / "bras_trigo_q_soft.keras")
+    acteur2.save(DOSSIER_MODELES / "bras_trigo_q_penalite.keras")
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
-    ax.plot(epoques, 100 * np.asarray(suivi2.taux), label=f"Acteur 2 - Cible soft Q (T={TEMPERATURE_Q})")
+    ax.plot(epoques, 100 * np.asarray(suivi2.taux), label=f"Acteur 2 - CE + penalite Q (lambda={LAMBDA_Q})")
     ax.set(title="Taux de choix optimaux (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
@@ -244,14 +263,14 @@ def main():
     for pertes, titre, ylabel, fichier in [
         (history.history["loss"], "Partie 1 - Entropie croisee",
          "Loss L1", "2_perte_entrainement.png"),
-        (history2.history["loss"], f"Acteur 2 - Entropie croisee soft Q (T={TEMPERATURE_Q})",
+        (history2.history["loss"], f"Acteur 2 - CE + penalite Q (lambda={LAMBDA_Q})",
          "Loss L2", "5_perte_acteur_q.png"),
     ]:
         fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
         ax.plot(epoques, pertes, label="Loss")
         if fichier == "5_perte_acteur_q.png":
-            ax.axhline(borne_ce2, color="black", linestyle="--",
-                       label=f"Entropie des cibles : {borne_ce2:.4f}")
+            ax.axhline(0, color="black", linestyle="--",
+                       label="Borne theorique : 0")
             ax.legend()
         ax.set(title=titre, xlabel="Epoque", ylabel=ylabel)
         ax.grid(alpha=0.3)
