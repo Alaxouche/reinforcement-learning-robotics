@@ -18,7 +18,7 @@ cos(theta2), sin(theta2). L'étiquette est une action optimale choisie par
 `argmax(Q[s])`.
 
 Architecture : 4 entrées, deux couches cachées de 16 neurones (ReLU),
-9 sorties Softmax. Optimiseur Adam, graine 42, 400 époques, gradient complet
+9 sorties Softmax. Optimiseur Adam, graine 42, 1 000 époques, gradient complet
 (une mise à jour par époque sur tous les états).
 La perte par état est L1 = -log(p(a*)), moyennée sur tous les exemples.
 
