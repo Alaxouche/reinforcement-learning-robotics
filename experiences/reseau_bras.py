@@ -1,6 +1,7 @@
 """Apprentissage supervise de la Q-table : un seul reseau trigonometrique.
 
-80 % des etats pour l'entrainement, 20 % pour la validation.
+Tous les etats non terminaux sont utilises pour l'entrainement.
+Evaluation des actions optimales et du retour des politiques gloutonnes.
 La Q-table est chargee sans etre modifiee ni recalculee.
 """
 
@@ -14,7 +15,6 @@ from experiences.animation_bras import creer_agent
 
 
 NB_EPOQUES_RESEAU = 400
-PART_VALIDATION = 0.2
 GRAINE = 42
 
 DOSSIER = Path(__file__).resolve().parent
@@ -42,13 +42,58 @@ def creer_reseau():
         keras.layers.Dense(9, activation="softmax"),
     ])
     reseau.compile(optimizer="adam",
-                   loss="sparse_categorical_crossentropy",
-                   metrics=["accuracy"])
+                   loss="sparse_categorical_crossentropy")
     return reseau
 
 
+def taux_choix_optimaux(q_etats, actions):
+    """Accepte toutes les actions dont la valeur Q est maximale (ex aequo)."""
+    valeurs = q_etats[np.arange(len(actions)), actions]
+    return np.mean(valeurs == np.max(q_etats, axis=1))
+
+
+class SuiviChoixOptimaux(keras.callbacks.Callback):
+    """Mesure le taux de choix optimaux apres chaque mise a jour."""
+
+    def __init__(self, X, q_etats):
+        super().__init__()
+        self.X = X
+        self.q_etats = q_etats
+        self.taux = []
+
+    def on_epoch_end(self, epoch, logs=None):
+        p = np.asarray(self.model(self.X, training=False))
+        actions = np.argmax(p, axis=1)
+        self.taux.append(taux_choix_optimaux(self.q_etats, actions))
+
+
+def evaluer_politique(env, departs, actions, gamma, max_pas):
+    """Un episode glouton par depart, sans apprentissage ni exploration.
+
+    G = r_0 + gamma*r_1 + ... ; les recompenses viennent de env.step.
+    Un echec est joue jusqu'a max_pas, meme en cas de boucle.
+    """
+    retours = []
+    reussites = []
+    for depart in departs:
+        etat = env.reset(etat_depart=int(depart))
+        G = 0.0
+        facteur = 1.0
+        termine = False
+        for _ in range(max_pas):
+            action = int(actions[etat])
+            etat, recompense, termine = env.step(action)
+            G += facteur * recompense
+            facteur *= gamma
+            if termine:
+                break
+        retours.append(G)
+        reussites.append(termine)
+    return np.asarray(retours), np.asarray(reussites)
+
+
 def main():
-    # 1. Charger la Q-table et les etats non terminaux.
+    # 1. Charger la Q-table figee et tous les etats non terminaux.
     if not CHEMIN_Q.is_file():
         raise FileNotFoundError(f"Q-table introuvable : {CHEMIN_Q}")
     agent = creer_agent(mode="distance", nb_actions=9, entrainer=False)
@@ -56,70 +101,72 @@ def main():
     q = np.load(CHEMIN_Q, allow_pickle=False)
     if q.shape != agent.Q.shape or not np.isfinite(q).all():
         raise ValueError(f"Q-table invalide : forme attendue {agent.Q.shape}.")
+    q.setflags(write=False)
 
     departs = np.asarray(env.etats_depart, dtype=int)
-    angles = np.asarray([env.angles(s) for s in departs], dtype="float32")
-    X = transformer_angles(angles)
-    # Etiquette : indice de la meilleure action selon la Q-table.
-    y = np.argmax(q[departs], axis=1)
+    angles = np.asarray([env.angles(s) for s in range(env.nb_etats)])
+    X_tous = transformer_angles(angles)
+    X = X_tous[departs]
+    q_etats = q[departs]
+    # Une action optimale par etat pour l'entropie croisee.
+    y = np.argmax(q_etats, axis=1)
+    print(f"Entrainement sur {len(departs)} etats non terminaux")
 
-    # 2. Separation reproductible, sans chevauchement.
-    melange = np.random.default_rng(GRAINE).permutation(len(departs))
-    nb_validation = int(round(PART_VALIDATION * len(departs)))
-    idx_val = np.sort(melange[:nb_validation])
-    idx_train = np.sort(melange[nb_validation:])
-    print(f"Exemples : {len(idx_train)} entrainement | "
-          f"{len(idx_val)} validation")
-
-    # 3. Gradient sur tous les etats d'entrainement : une mise a jour par epoque.
-    # La validation ne modifie pas les poids.
+    # 2. Entrainement de l'acteur : une mise a jour par epoque.
     reseau = creer_reseau()
+    suivi = SuiviChoixOptimaux(X, q_etats)
     history = reseau.fit(
-        X[idx_train], y[idx_train],
-        validation_data=(X[idx_val], y[idx_val]),
+        X, y,
         epochs=NB_EPOQUES_RESEAU,
-        batch_size=len(idx_train),
-        validation_batch_size=len(idx_val),
+        batch_size=len(X),
+        callbacks=[suivi],
         verbose=0,
     )
-    h = history.history
 
-    _, accuracy_train = reseau.evaluate(X[idx_train], y[idx_train], batch_size=len(idx_train), verbose=0)
-    _, accuracy_val = reseau.evaluate(X[idx_val], y[idx_val], batch_size=len(idx_val), verbose=0)
-    meilleure_epoque = int(np.argmin(h["val_loss"])) + 1
-    print(f"Precision entrainement : {100 * accuracy_train:.2f} %")
-    print(f"Precision validation : {100 * accuracy_val:.2f} %")
-    print(f"Perte de validation minimale a l'epoque {meilleure_epoque}")
+    # 3. Evaluation finale des actions, en acceptant les ex aequo.
+    p = np.asarray(reseau(X_tous, training=False))
+    actions_reseau = np.argmax(p, axis=1)
+    actions_q = np.argmax(q, axis=1)
+    taux = taux_choix_optimaux(q_etats, actions_reseau[departs])
+    nb_optimaux = np.count_nonzero(
+        q[departs, actions_reseau[departs]] == q_etats.max(axis=1)
+    )
+    print(f"Choix optimaux du reseau : {nb_optimaux}/{len(departs)} "
+          f"({100 * taux:.2f} %)")
 
-    # Sauvegarder exactement le reseau entraine sur les 80 %.
+    # 4. Comparer les retours des deux politiques gloutonnes.
+    # Memes etats initiaux, meme environnement et meme duree maximale.
+    print(f"\nEvaluation : {len(departs)} episodes par politique "
+          f"| gamma = {agent.gamma} | max_pas = {agent.max_pas}")
+    for nom, actions in [("Q-table", actions_q), ("Reseau", actions_reseau)]:
+        retours, reussites = evaluer_politique(
+            env, departs, actions, agent.gamma, agent.max_pas
+        )
+        print(f"{nom:8s} | Retour moyen : {retours.mean():.6f} "
+              f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
+              f"({100 * reussites.mean():.2f} %)")
+
+    # 5. Sauvegarder l'acteur et les deux courbes d'apprentissage.
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     reseau.save(DOSSIER_MODELES / "bras_trigo.keras")
-
-    # 4. Seuls les deux graphiques d'apprentissage sont conserves.
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
-    epoques = np.arange(1, len(h["loss"]) + 1)
+    epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    ax.plot(epoques, np.asarray(h["accuracy"]) * 100, label="Entrainement")
-    ax.plot(epoques, np.asarray(h["val_accuracy"]) * 100,
-            linestyle="--", label="Validation")
-    ax.set(title="Precision du reseau trigonometrique",
-           xlabel="Epoque", ylabel="Actions predites correctement (%)",
-           ylim=(0, 100))
+    ax.plot(epoques, 100 * np.asarray(suivi.taux))
+    ax.set(title="Taux de choix optimaux du reseau (ex aequo acceptes)",
+           xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
-    ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    ax.plot(epoques, h["loss"], label="Entrainement")
-    ax.plot(epoques, h["val_loss"], linestyle="--", label="Validation")
+    ax.plot(epoques, history.history["loss"])
     ax.set(title="Perte du reseau trigonometrique",
            xlabel="Epoque", ylabel="Entropie croisee")
     ax.grid(alpha=0.3)
-    ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "2_perte_entrainement.png", dpi=160)
 
-    print(f"2 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
+    print(f"\n2 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
     plt.show()
 
 
