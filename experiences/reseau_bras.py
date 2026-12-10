@@ -1,4 +1,4 @@
-"""Comparer deux acteurs : entropie croisee seule et avec penalite Q.
+"""Comparer deux objectifs d'apprentissage du meme acteur trigonometrique.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
 Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
@@ -17,7 +17,6 @@ from experiences.animation_bras import creer_agent
 
 NB_EPOQUES_RESEAU = 500
 GRAINE = 42
-LAMBDA_Q = 0.5
 
 DOSSIER = Path(__file__).resolve().parent
 CHEMIN_Q = DOSSIER / "q_tables" / "meilleure_q_9.npy"
@@ -34,7 +33,7 @@ def transformer_angles(angles):
     ]).astype("float32")
 
 
-def creer_reseau(loss):
+def creer_reseau(compiler=True):
     """Un reseau a quatre entrees et neuf probabilites en sortie."""
     keras.utils.set_random_seed(GRAINE)
     reseau = keras.Sequential([
@@ -43,36 +42,10 @@ def creer_reseau(loss):
         keras.layers.Dense(16, activation="relu"),
         keras.layers.Dense(9, activation="softmax"),
     ])
-    reseau.compile(optimizer=keras.optimizers.Adam(), loss=loss)
+    if compiler:
+        reseau.compile(optimizer="adam",
+                       loss="sparse_categorical_crossentropy")
     return reseau
-
-
-def cibles_penalite_q(q_etats):
-    """Les neuf regrets Qmax - Q, non negatifs, calcules une seule fois."""
-    return (np.max(q_etats, axis=1, keepdims=True) - q_etats).astype("float32")
-
-
-@keras.saving.register_keras_serializable(package="robotique")
-class EntropieCroiseePenaliteQ(keras.losses.Loss):
-    """L = -log(p(a*)) + lambda_q * somme_a p(a) * (Qmax - Q(a))."""
-
-    def __init__(self, lambda_q=0.5, reduction="sum_over_batch_size",
-                 name="entropie_croisee_penalite_q", **kwargs):
-        super().__init__(reduction=reduction, name=name, **kwargs)
-        self.lambda_q = float(lambda_q)
-        if not np.isfinite(self.lambda_q) or self.lambda_q < 0:
-            raise ValueError("lambda_q doit etre fini et positif ou nul.")
-
-    def call(self, y_true, p):
-        # Cible : indice de l'action optimale, puis neuf regrets.
-        actions = tf.cast(y_true[:, 0], tf.int64)
-        regrets = tf.cast(y_true[:, 1:], p.dtype)
-        ce = keras.losses.sparse_categorical_crossentropy(actions, p)
-        penalite = tf.reduce_sum(p * regrets, axis=-1)
-        return ce + self.lambda_q * penalite
-
-    def get_config(self):
-        return {**super().get_config(), "lambda_q": self.lambda_q}
 
 
 def taux_choix_optimaux(q_etats, actions):
@@ -89,11 +62,10 @@ def entropie_moyenne(p):
 class SuiviChoixOptimaux(keras.callbacks.Callback):
     """Gradient avant la mise a jour ; precision et entropie apres."""
 
-    def __init__(self, X, q_etats, y, nom):
+    def __init__(self, X, q_etats, y):
         super().__init__()
         self.X = tf.convert_to_tensor(X, dtype=tf.float32)
-        self.y = tf.convert_to_tensor(y)
-        self.nom = nom
+        self.y = tf.convert_to_tensor(y, dtype=tf.int64)
         self.q_etats = q_etats
         self.taux = []
         self.normes = []
@@ -101,10 +73,12 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
 
     @tf.function
     def norme_gradient(self):
-        # Meme loss moyenne que dans fit ; pas de mise a jour ici.
+        # Meme entropie croisee moyenne que dans fit ; pas de mise a jour ici.
         with tf.GradientTape() as tape:
             p = self.model(self.X, training=True)
-            loss = self.model.loss(self.y, p)
+            loss = tf.reduce_mean(
+                keras.losses.sparse_categorical_crossentropy(self.y, p)
+            )
         gradients = tape.gradient(loss, self.model.trainable_variables)
         return tf.linalg.global_norm(gradients)
 
@@ -117,9 +91,48 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
         self.taux.append(taux_choix_optimaux(self.q_etats, actions))
         self.entropies.append(entropie_moyenne(p))
         if (epoch + 1) % 100 == 0:
-            print(f"{self.nom} | Epoque {epoch + 1}/{NB_EPOQUES_RESEAU} "
+            print(f"Acteur 1 | Epoque {epoch + 1}/{NB_EPOQUES_RESEAU} "
                   f"| Loss : {logs['loss']:.6f} "
                   f"| Choix optimaux : {100 * self.taux[-1]:.2f} %", flush=True)
+
+
+def entrainer_acteur_q(reseau, X, q_etats):
+    """Partie 2 : maximiser la valeur Q esperee, avec Q figee.
+
+    Les entrees restent les quatre valeurs trigonometriques.
+    Les neuf valeurs Q interviennent uniquement dans la loss.
+    Une mise a jour Adam par epoque sur tous les etats.
+    """
+    X_tf = tf.convert_to_tensor(X, dtype=tf.float32)
+    Q_tf = tf.convert_to_tensor(q_etats, dtype=tf.float32)
+    optimiseur = keras.optimizers.Adam()
+    pertes = []
+    taux = []
+    normes = []
+    entropies = []
+
+    for epoque in range(NB_EPOQUES_RESEAU):
+        with tf.GradientTape() as tape:
+            p = reseau(X_tf, training=True)
+            loss_etats = -tf.reduce_sum(p * Q_tf, axis=1)
+            loss = tf.reduce_mean(loss_etats)
+
+        gradients = tape.gradient(loss, reseau.trainable_variables)
+        normes.append(float(tf.linalg.global_norm(gradients).numpy()))
+        optimiseur.apply_gradients(zip(gradients, reseau.trainable_variables))
+
+        pertes.append(float(loss.numpy()))
+        # Comme dans la partie 1, mesurer les choix apres la mise a jour.
+        p_apres = np.asarray(reseau(X_tf, training=False))
+        actions = np.argmax(p_apres, axis=1)
+        taux.append(taux_choix_optimaux(q_etats, actions))
+        entropies.append(entropie_moyenne(p_apres))
+        if (epoque + 1) % 100 == 0:
+            print(f"Acteur 2 | Epoque {epoque + 1}/{NB_EPOQUES_RESEAU} "
+                  f"| Loss : {pertes[-1]:.6f} "
+                  f"| Choix optimaux : {100 * taux[-1]:.2f} %", flush=True)
+
+    return pertes, taux, normes, entropies
 
 
 def evaluer_politique(env, departs, actions, gamma, max_pas):
@@ -170,48 +183,39 @@ def main():
     y = np.argmax(q_etats, axis=1)
     print(f"Entrainement sur {len(departs)} etats non terminaux")
 
-    # 2. Meme architecture, memes poids initiaux, deux Adam independants.
-    # Acteur 1 : une action cible ; acteur 2 : meme action + neuf regrets.
-    regrets = cibles_penalite_q(q_etats)
-    y_q = np.column_stack([y, regrets]).astype("float32")
-    acteur1 = creer_reseau(keras.losses.SparseCategoricalCrossentropy())
-    acteur2 = creer_reseau(EntropieCroiseePenaliteQ(lambda_q=LAMBDA_Q))
+    # 2. Deux acteurs independants, memes poids AVANT tout apprentissage.
+    acteur1 = creer_reseau()
+    acteur2 = creer_reseau(compiler=False)
     acteur2.set_weights(acteur1.get_weights())
 
-    print("Acteur 1 : entropie croisee avec cible dure", flush=True)
-    suivi = SuiviChoixOptimaux(X, q_etats, y, "Acteur 1")
+    print("Partie 1 : apprentissage par entropie croisee", flush=True)
+    suivi = SuiviChoixOptimaux(X, q_etats, y)
     history = acteur1.fit(
-        X, y, epochs=NB_EPOQUES_RESEAU, batch_size=len(X),
-        callbacks=[suivi], verbose=0,
+        X, y,
+        epochs=NB_EPOQUES_RESEAU,
+        batch_size=len(X),
+        callbacks=[suivi],
+        verbose=0,
     )
 
-    print(f"Acteur 2 : entropie croisee + penalite Q, lambda={LAMBDA_Q}", flush=True)
-    suivi2 = SuiviChoixOptimaux(X, q_etats, y_q, "Acteur 2")
-    history2 = acteur2.fit(
-        X, y_q, epochs=NB_EPOQUES_RESEAU, batch_size=len(X),
-        callbacks=[suivi2], verbose=0,
-    )
+    print("Partie 2 : apprentissage par valeur Q esperee", flush=True)
+    pertes2, taux2, normes2, entropies2 = entrainer_acteur_q(acteur2, X, q_etats)
 
-    # Les deux termes de la nouvelle loss sont positifs ou nuls.
-    # Indicateurs Q communs aux deux acteurs, distincts des losses entrainees.
-    q_max = np.max(q_etats, axis=1)
-    borne_q = -float(np.mean(q_max))
-    print("\nBorne theorique loss acteur 2 : 0")
-    print(f"Borne valeur Q esperee negative : {borne_q:.6f}")
-    for nom, reseau, traces in [
-        ("Acteur 1", acteur1, suivi),
-        ("Acteur 2", acteur2, suivi2),
+    # Borne inferieure de L2 pour une politique libre sur chaque etat.
+    borne_l2 = -float(np.mean(np.max(q_etats, axis=1)))
+    print(f"\nBorne theorique L2 : {borne_l2:.6f}")
+    for nom, reseau, normes in [
+        ("Acteur 1", acteur1, suivi.normes),
+        ("Acteur 2", acteur2, normes2),
     ]:
         p = np.asarray(reseau(X, training=False))
+        l2 = -float(np.mean(np.sum(p * q_etats, axis=1)))
         actions = np.argmax(p, axis=1)
-        q_choisies = q_etats[np.arange(len(actions)), actions]
-        ecart_q = float(np.mean(q_max - q_choisies))
-        perte_q = -float(np.mean(np.sum(p * q_etats, axis=1)))
-        erreurs_confiantes = (q_choisies < q_max) & (p.max(axis=1) >= 0.95)
-        print(f"{nom} | Ecart Q moyen glouton : {ecart_q:.6f} "
-              f"| Valeur Q esperee negative : {perte_q:.6f} "
+        erreurs = q_etats[np.arange(len(actions)), actions] < q_etats.max(axis=1)
+        erreurs_confiantes = erreurs & (p.max(axis=1) >= 0.95)
+        print(f"{nom} | L2 finale : {l2:.6f} | Ecart a la borne : {l2 - borne_l2:.6f} "
               f"| Entropie : {entropie_moyenne(p):.6f} nats "
-              f"| Norme dernier gradient : {traces.normes[-1]:.6e} "
+              f"| Norme dernier gradient : {normes[-1]:.6e} "
               f"| Erreurs a confiance >= 95 % : {erreurs_confiantes.sum()}/{len(p)}")
 
     # 3. Politiques finales gloutonnes : aucune mise a jour ni tirage.
@@ -243,34 +247,34 @@ def main():
               f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
               f"({100 * reussites.mean():.2f} %)")
 
-    # 4. Sauvegarder chaque acteur dans son propre fichier.
+    # 4. Sauvegarder les deux acteurs sans ecraser le modele de la partie 1.
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     acteur1.save(DOSSIER_MODELES / "bras_trigo.keras")
-    acteur2.save(DOSSIER_MODELES / "bras_trigo_q_penalite.keras")
+    acteur2.save(DOSSIER_MODELES / "bras_trigo_q.keras")
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
-    ax.plot(epoques, 100 * np.asarray(suivi2.taux), label=f"Acteur 2 - CE + penalite Q (lambda={LAMBDA_Q})")
+    ax.plot(epoques, 100 * np.asarray(taux2), label="Acteur 2 - Valeur Q esperee")
     ax.set(title="Taux de choix optimaux (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
     ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 
-    # Chaque loss est tracee separement : objectifs differents.
+    # Deux losses distinctes : leurs valeurs numeriques ne sont pas comparables.
     for pertes, titre, ylabel, fichier in [
         (history.history["loss"], "Partie 1 - Entropie croisee",
          "Loss L1", "2_perte_entrainement.png"),
-        (history2.history["loss"], f"Acteur 2 - CE + penalite Q (lambda={LAMBDA_Q})",
+        (pertes2, "Partie 2 - Valeur Q esperee negative",
          "Loss L2", "5_perte_acteur_q.png"),
     ]:
         fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
         ax.plot(epoques, pertes, label="Loss")
         if fichier == "5_perte_acteur_q.png":
-            ax.axhline(0, color="black", linestyle="--",
-                       label="Borne theorique : 0")
+            ax.axhline(borne_l2, color="black", linestyle="--",
+                       label=f"Borne theorique : {borne_l2:.4f}")
             ax.legend()
         ax.set(title=titre, xlabel="Epoque", ylabel=ylabel)
         ax.grid(alpha=0.3)
@@ -298,7 +302,7 @@ def main():
     # 6. Diagnostics de convergence des deux acteurs.
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, suivi.normes, label="Acteur 1")
-    ax.plot(epoques, suivi2.normes, label="Acteur 2")
+    ax.plot(epoques, normes2, label="Acteur 2")
     ax.set_yscale("symlog", linthresh=1e-8)
     ax.set(title="Norme globale du gradient avant chaque mise a jour",
            xlabel="Epoque", ylabel="Norme L2 du gradient (echelle symlog)")
@@ -308,7 +312,7 @@ def main():
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, suivi.entropies, label="Acteur 1")
-    ax.plot(epoques, suivi2.entropies, label="Acteur 2")
+    ax.plot(epoques, entropies2, label="Acteur 2")
     ax.axhline(np.log(q_etats.shape[1]), color="black", linestyle="--",
                label="Entropie uniforme maximale")
     ax.set(title="Entropie moyenne des sorties Softmax apres chaque mise a jour",
