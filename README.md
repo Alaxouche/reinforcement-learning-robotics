@@ -18,7 +18,7 @@ cos(theta2), sin(theta2). L'étiquette est une action optimale choisie par
 `argmax(Q[s])`.
 
 Architecture : 4 entrées, deux couches cachées de 16 neurones (ReLU),
-9 sorties Softmax. Optimiseur Adam, graine 42, 1 000 époques, gradient complet
+9 sorties Softmax. Optimiseur Adam, graine 42, 5 000 époques, gradient complet
 (une mise à jour par époque sur tous les états).
 Les deux acteurs sont initialisés avec exactement les mêmes poids, copiés
 avant tout entraînement. Chaque acteur possède son propre optimiseur Adam.
@@ -29,7 +29,7 @@ avant tout entraînement. Chaque acteur possède son propre optimiseur Adam.
   servent uniquement à calculer la loss, sans modifier la Q-table.
 
 Les deux pertes sont moyennées sur les 1294 états. Une mise à jour par époque,
-1 000 époques par acteur.
+5 000 époques par acteur.
 
 ### Évaluation
 
@@ -55,12 +55,24 @@ Dans `experiences/resultats_reseau/` :
 2. `2_perte_entrainement.png` : entropie croisée de l'acteur 1 ;
 3. `3_cout_moyen.png` : comparaison finale du coût moyen (à minimiser) ;
 4. `4_retour_moyen.png` : comparaison finale du retour moyen actualisé (à maximiser) ;
-5. `5_perte_acteur_q.png` : perte L2 de l'acteur 2 ;
-6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux.
+5. `5_perte_acteur_q.png` : perte L2 de l'acteur 2 et borne théorique ;
+6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux ;
+7. `7_norme_gradients.png` : norme globale L2 du gradient de chaque loss avant chaque mise à jour ;
+8. `8_entropie_softmax.png` : entropie moyenne des probabilités Softmax après chaque mise à jour.
 
 Les graphiques 3, 4 et 6 comparent la Q-table et les deux acteurs après
 l'apprentissage, sans axe des époques. Les losses sont tracées séparément,
 car leurs valeurs numériques ne sont pas directement comparables.
+
+La borne inférieure de L2 est calculée directement à partir de la Q-table :
+L2_min = -moyenne_s max_a Q(s,a). Elle n'est pas nécessairement atteignable
+par le réseau de capacité limitée. L'entropie moyenne est exprimée en nats
+(0 pour une politique déterministe, log(9) pour une politique uniforme).
+La faible entropie n'est pas en elle-même un signe d'erreur : le terminal
+affiche également les choix non optimaux avec une confiance d'au moins 95 %,
+la L2 finale des deux acteurs, leur écart à la borne et leur dernière norme
+de gradient. Les diagnostics ne modifient ni les losses ni les mises à jour.
+Un bilan intermédiaire est affiché toutes les 500 époques.
 
 Modèles sauvegardés dans `experiences/modeles_reseau/` :
 - `bras_trigo.keras` : acteur 1, entropie croisée ;
