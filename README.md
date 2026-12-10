@@ -1,6 +1,6 @@
 # Reinforcement Learning Robotics
 
-## Parties 1 et 2 — Construire et comparer trois acteurs (avec variante entropique)
+## Comparaison de deux acteurs
 
 La Q-table de référence est dans `experiences/q_tables/meilleure_q_9.npy`.
 Elle est chargée sans être modifiée ni relancer le Q-learning.
@@ -10,87 +10,68 @@ Depuis la racine du dépôt :
     py -m pip install -r requirements.txt
     py -m experiences.reseau_bras
 
-### Apprentissage des acteurs
+### Apprentissage
 
-Les 1294 états non terminaux du bras constituent tous les exemples supervisés.
+Les 1294 états non terminaux sont utilisés pour l'apprentissage.
 Chaque état est représenté par quatre entrées : cos(theta1), sin(theta1),
-cos(theta2), sin(theta2). L'étiquette est une action optimale choisie par
-`argmax(Q[s])`.
+cos(theta2), sin(theta2).
 
-Architecture : 4 entrées, deux couches cachées de 16 neurones (ReLU),
-9 sorties Softmax. Optimiseur Adam, graine 42, 500 époques, gradient complet
-(une mise à jour par époque sur tous les états).
-Les trois acteurs sont initialisés avec exactement les mêmes poids, copiés
-avant tout entraînement. Chaque acteur possède son propre optimiseur Adam.
+Architecture commune : 4 entrées, deux couches de 16 neurones ReLU,
+9 sorties Softmax. Même initialisation, graine 42, Adam indépendant pour
+chaque acteur, 500 époques et une mise à jour par époque sur tous les états.
 
-- Partie 1 : entropie croisée, L1 = -log(p(a*)), avec Keras fit.
-- Partie 2 : L2 = -somme_a p(a|s) Q(s,a), avec TensorFlow GradientTape.
-  Les neuf valeurs Q ne sont pas des entrées ni des valeurs à prédire : elles
-  servent uniquement à calculer la loss, sans modifier la Q-table.
-- Variante expérimentale (acteur 3) : L3 = L2 - lambda * H(p),
-  avec H(p) = -somme_a p(a|s) log(p(a|s)) et lambda = 0.5.
-  Le terme entropique vise à limiter la saturation prématurée du Softmax.
-  L'acteur 3 démarre des mêmes poids initiaux, pas des poids entraînés.
-  Le coefficient LAMBDA_H est modifiable en tête du script.
-  Cette variante est distincte de la partie 3 du sujet, consacrée au critique.
+- Acteur 1 : cible dure, action optimale argmax(Q[s]), entropie croisée
+  L1 = -log(p(a*)).
+- Acteur 2 : cible probabiliste q = softmax(Q[s]/T), avec T = 0.5,
+  entropie croisée L2 = -somme_a q(a|s) log(p(a|s)).
+  La température TEMPERATURE_Q est modifiable en tête du script (T > 0).
+  Les neuf valeurs Q participent à la construction des cibles, et non aux
+  entrées du réseau.
 
-Les trois pertes sont moyennées sur les 1294 états. Une mise à jour par époque,
-500 époques par acteur.
+Les deux acteurs utilisent Keras fit. La méthode 2 est une variante
+expérimentale, distincte de la loss originale du professeur -somme p Q.
+L'ancienne loss et la variante avec régularisation entropique ne sont plus
+entraînées. Le critique n'est pas encore implémenté.
 
 ### Évaluation
 
-- Taux de choix optimaux : l'action gloutonne du réseau est correcte si sa
-  valeur Q est égale au maximum de la ligne, y compris en cas d'ex aequo.
-- Retour moyen par épisode : un épisode par état initial non terminal, pour
-  chacune des quatre politiques gloutonnes (argmax de Q ou de p).
-- Les récompenses réelles sont obtenues via l'environnement. Le retour est
-  G = somme des gamma^t * r_t, avec gamma = 0.95 (paramètre de l'agent).
-- Arrêt à la cible ou après 50 mouvements, sans arrêt anticipé des boucles.
-- Coût moyen par épisode : nombre de mouvements si la cible est atteinte,
-  51 en cas d'échec. Les quatre politiques sont comparées sur les mêmes départs.
-- Le taux de réussite est affiché en complément.
+- Taux de choix optimaux : action gloutonne de valeur Q maximale, ex aequo inclus.
+- Un épisode par état initial non terminal, pour chacune des trois politiques
+  gloutonnes (Q-table, acteur 1, acteur 2), avec les mêmes départs.
+- Retour actualisé G = somme des gamma^t * r_t, gamma = 0.95.
+- Arrêt à la cible ou après 50 mouvements ; coût de 51 en cas d'échec.
+- Coût moyen, retour moyen et taux de réussite affichés dans le terminal.
+- Écart Q glouton moyen : moyenne de max_a Q(s,a) - Q(s,argmax(p)).
+  Le terminal affiche aussi la valeur Q espérée négative, l'entropie,
+  la norme du dernier gradient et les erreurs à confiance >= 95 %.
 
-Les résultats portent sur les états utilisés pour l'apprentissage, et non
-sur un test indépendant.
+Les résultats portent sur les états d'apprentissage, pas sur un test indépendant.
 
 ### Sorties
 
 Dans `experiences/resultats_reseau/` :
 
-1. `1_precision_entrainement.png` : taux de choix optimaux des trois acteurs, ex aequo acceptés ;
+1. `1_precision_entrainement.png` : taux de choix optimaux des deux acteurs ;
 2. `2_perte_entrainement.png` : entropie croisée de l'acteur 1 ;
-3. `3_cout_moyen.png` : comparaison finale du coût moyen (à minimiser) ;
-4. `4_retour_moyen.png` : comparaison finale du retour moyen actualisé (à maximiser) ;
-5. `5_perte_acteur_q.png` : perte L2 de l'acteur 2 et borne théorique ;
-6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux ;
-7. `7_norme_gradients.png` : norme globale L2 du gradient de chaque loss avant chaque mise à jour ;
-8. `8_entropie_softmax.png` : entropie moyenne des probabilités Softmax après chaque mise à jour ;
-9. `9_perte_acteur_entropie.png` : perte régularisée L3 et sa propre borne théorique.
+3. `3_cout_moyen.png` : coût moyen final ;
+4. `4_retour_moyen.png` : retour moyen final ;
+5. `5_perte_acteur_q.png` : entropie croisée de l'acteur 2 et borne théorique H(q) ;
+6. `6_choix_optimaux_final.png` : choix optimaux finaux ;
+7. `7_norme_gradients.png` : normes des gradients des deux losses ;
+8. `8_entropie_softmax.png` : entropies moyennes des sorties.
 
-Les graphiques 3, 4 et 6 comparent la Q-table et les trois acteurs après
-l'apprentissage, sans axe des époques. Les losses sont tracées séparément,
-car leurs valeurs numériques ne sont pas directement comparables.
-
-La borne inférieure de L2 est calculée directement à partir de la Q-table :
-L2_min = -moyenne_s max_a Q(s,a). Elle n'est pas nécessairement atteignable
-par le réseau de capacité limitée. L'entropie moyenne est exprimée en nats
-(0 pour une politique déterministe, log(9) pour une politique uniforme).
-La faible entropie n'est pas en elle-même un signe d'erreur : le terminal
-affiche également les choix non optimaux avec une confiance d'au moins 95 %,
-la L2 non régularisée et la L3 finales des trois acteurs, leur écart à la borne L2 et leur dernière norme
-de gradient. Les diagnostics ne modifient ni les losses ni les mises à jour.
-Un bilan intermédiaire est affiché toutes les 500 époques.
-La borne de L3 est -moyenne_s lambda * log(somme_a exp(Q(s,a)/lambda)),
-calculée de façon stable. Les bornes supposent une politique libre par état.
-Comparer les retours, coûts et choix optimaux, et non les valeurs brutes de losses différentes.
+Les pertes ne sont pas directement comparables : la cible dure et la cible
+probabiliste sont différentes. La borne inférieure de l'entropie croisée
+de l'acteur 2 est l'entropie moyenne des cibles H(q). Le réseau de capacité
+limitée n'atteint pas nécessairement cette borne.
 
 Modèles sauvegardés dans `experiences/modeles_reseau/` :
-- `bras_trigo.keras` : acteur 1, entropie croisée ;
-- `bras_trigo_q.keras` : acteur 2, valeur Q espérée ;
-- `bras_trigo_q_entropie.keras` : acteur 3, valeur Q espérée régularisée.
+- `bras_trigo.keras` : acteur 1 ;
+- `bras_trigo_q_soft.keras` : acteur 2.
 
-L'animation historique ci-dessous reste probabiliste et utilise l'acteur 1 ;
-l'évaluation finale des trois acteurs est exclusivement gloutonne.
+Les anciens fichiers générés localement ne sont pas supprimés automatiquement.
+Le bilan intermédiaire est affiché toutes les 100 époques.
+L'animation historique utilise l'acteur 1 et reste probabiliste.
 
 ## Q-learning historique
 
