@@ -1,4 +1,4 @@
-"""Apprentissage supervise de la Q-table : un seul reseau trigonometrique.
+"""Comparer deux objectifs d'apprentissage du meme acteur trigonometrique.
 
 Tous les etats non terminaux sont utilises pour l'entrainement.
 Evaluation des actions optimales, du retour et du cout des politiques gloutonnes.
@@ -10,6 +10,7 @@ from pathlib import Path
 import keras
 import matplotlib.pyplot as plt
 import numpy as np
+import tensorflow as tf
 
 from experiences.animation_bras import creer_agent
 
@@ -32,7 +33,7 @@ def transformer_angles(angles):
     ]).astype("float32")
 
 
-def creer_reseau():
+def creer_reseau(compiler=True):
     """Un reseau a quatre entrees et neuf probabilites en sortie."""
     keras.utils.set_random_seed(GRAINE)
     reseau = keras.Sequential([
@@ -41,8 +42,9 @@ def creer_reseau():
         keras.layers.Dense(16, activation="relu"),
         keras.layers.Dense(9, activation="softmax"),
     ])
-    reseau.compile(optimizer="adam",
-                   loss="sparse_categorical_crossentropy")
+    if compiler:
+        reseau.compile(optimizer="adam",
+                       loss="sparse_categorical_crossentropy")
     return reseau
 
 
@@ -65,6 +67,37 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
         p = np.asarray(self.model(self.X, training=False))
         actions = np.argmax(p, axis=1)
         self.taux.append(taux_choix_optimaux(self.q_etats, actions))
+
+
+def entrainer_acteur_q(reseau, X, q_etats):
+    """Partie 2 : maximiser la valeur Q esperee, avec Q figee.
+
+    Les entrees restent les quatre valeurs trigonometriques.
+    Les neuf valeurs Q interviennent uniquement dans la loss.
+    Une mise a jour Adam par epoque sur tous les etats.
+    """
+    X_tf = tf.convert_to_tensor(X, dtype=tf.float32)
+    Q_tf = tf.convert_to_tensor(q_etats, dtype=tf.float32)
+    optimiseur = keras.optimizers.Adam()
+    pertes = []
+    taux = []
+
+    for epoque in range(NB_EPOQUES_RESEAU):
+        with tf.GradientTape() as tape:
+            p = reseau(X_tf, training=True)
+            loss_etats = -tf.reduce_sum(p * Q_tf, axis=1)
+            loss = tf.reduce_mean(loss_etats)
+
+        gradients = tape.gradient(loss, reseau.trainable_variables)
+        optimiseur.apply_gradients(zip(gradients, reseau.trainable_variables))
+
+        pertes.append(float(loss.numpy()))
+        # Comme dans la partie 1, mesurer les choix apres la mise a jour.
+        p_apres = np.asarray(reseau(X_tf, training=False))
+        actions = np.argmax(p_apres, axis=1)
+        taux.append(taux_choix_optimaux(q_etats, actions))
+
+    return pertes, taux
 
 
 def evaluer_politique(env, departs, actions, gamma, max_pas):
@@ -115,10 +148,14 @@ def main():
     y = np.argmax(q_etats, axis=1)
     print(f"Entrainement sur {len(departs)} etats non terminaux")
 
-    # 2. Entrainement de l'acteur : une mise a jour par epoque.
-    reseau = creer_reseau()
+    # 2. Deux acteurs independants, memes poids AVANT tout apprentissage.
+    acteur1 = creer_reseau()
+    acteur2 = creer_reseau(compiler=False)
+    acteur2.set_weights(acteur1.get_weights())
+
+    print("Partie 1 : apprentissage par entropie croisee", flush=True)
     suivi = SuiviChoixOptimaux(X, q_etats)
-    history = reseau.fit(
+    history = acteur1.fit(
         X, y,
         epochs=NB_EPOQUES_RESEAU,
         batch_size=len(X),
@@ -126,64 +163,78 @@ def main():
         verbose=0,
     )
 
-    # 3. Evaluation finale des actions, en acceptant les ex aequo.
-    p = np.asarray(reseau(X_tous, training=False))
-    actions_reseau = np.argmax(p, axis=1)
-    actions_q = np.argmax(q, axis=1)
-    taux = taux_choix_optimaux(q_etats, actions_reseau[departs])
-    nb_optimaux = np.count_nonzero(
-        q[departs, actions_reseau[departs]] == q_etats.max(axis=1)
-    )
-    print(f"Choix optimaux du reseau : {nb_optimaux}/{len(departs)} "
-          f"({100 * taux:.2f} %)")
+    print("Partie 2 : apprentissage par valeur Q esperee", flush=True)
+    pertes2, taux2 = entrainer_acteur_q(acteur2, X, q_etats)
 
-    # 4. Comparer les retours et les couts des deux politiques gloutonnes.
-    # Memes etats initiaux, meme environnement et meme duree maximale.
-    print(f"\nEvaluation : {len(departs)} episodes par politique "
-          f"| gamma = {agent.gamma} | max_pas = {agent.max_pas}")
-    noms = ["Q-table", "Reseau"]
+    # 3. Politiques finales gloutonnes : aucune mise a jour ni tirage.
+    actions_q = np.argmax(q, axis=1)
+    actions1 = np.argmax(np.asarray(acteur1(X_tous, training=False)), axis=1)
+    actions2 = np.argmax(np.asarray(acteur2(X_tous, training=False)), axis=1)
+    noms = ["Q-table", "Acteur 1", "Acteur 2"]
+    politiques = [actions_q, actions1, actions2]
+    choix_optimaux = []
     retours_moyens = []
     couts_moyens = []
-    for nom, actions in zip(noms, [actions_q, actions_reseau]):
+    print(f"\nEvaluation : {len(departs)} episodes par politique "
+          f"| gamma = {agent.gamma} | max_pas = {agent.max_pas}")
+
+    for nom, actions in zip(noms, politiques):
+        nb_optimaux = np.count_nonzero(
+            q[departs, actions[departs]] == q_etats.max(axis=1)
+        )
+        taux = 100 * nb_optimaux / len(departs)
+        choix_optimaux.append(taux)
         retours, reussites, couts = evaluer_politique(
             env, departs, actions, agent.gamma, agent.max_pas
         )
         retours_moyens.append(float(retours.mean()))
         couts_moyens.append(float(couts.mean()))
-        print(f"{nom:8s} | Retour moyen : {retours.mean():.6f} "
+        print(f"{nom:8s} | Choix optimaux : {nb_optimaux}/{len(departs)} "
+              f"({taux:.2f} %) | Retour moyen : {retours.mean():.6f} "
               f"| Cout moyen : {couts.mean():.6f} "
               f"| Cibles atteintes : {reussites.sum()}/{len(departs)} "
               f"({100 * reussites.mean():.2f} %)")
 
-    # 5. Sauvegarder l'acteur et les deux courbes d'apprentissage.
+    # 4. Sauvegarder les deux acteurs sans ecraser le modele de la partie 1.
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
-    reseau.save(DOSSIER_MODELES / "bras_trigo.keras")
+    acteur1.save(DOSSIER_MODELES / "bras_trigo.keras")
+    acteur2.save(DOSSIER_MODELES / "bras_trigo_q.keras")
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    ax.plot(epoques, 100 * np.asarray(suivi.taux))
-    ax.set(title="Taux de choix optimaux du reseau (ex aequo acceptes)",
+    ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
+    ax.plot(epoques, 100 * np.asarray(taux2), label="Acteur 2 - Valeur Q esperee")
+    ax.set(title="Taux de choix optimaux (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
+    ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 
-    fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    ax.plot(epoques, history.history["loss"])
-    ax.set(title="Perte du reseau trigonometrique",
-           xlabel="Epoque", ylabel="Entropie croisee")
-    ax.grid(alpha=0.3)
-    fig.savefig(DOSSIER_GRAPHIQUES / "2_perte_entrainement.png", dpi=160)
+    # Deux losses distinctes : leurs valeurs numeriques ne sont pas comparables.
+    for pertes, titre, ylabel, fichier in [
+        (history.history["loss"], "Partie 1 - Entropie croisee",
+         "Loss L1", "2_perte_entrainement.png"),
+        (pertes2, "Partie 2 - Valeur Q esperee negative",
+         "Loss L2", "5_perte_acteur_q.png"),
+    ]:
+        fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
+        ax.plot(epoques, pertes)
+        ax.set(title=titre, xlabel="Epoque", ylabel=ylabel)
+        ax.grid(alpha=0.3)
+        fig.savefig(DOSSIER_GRAPHIQUES / fichier, dpi=160)
 
-    # 6. Comparaison finale : deux indicateurs, sans axe des epoques.
+    # 5. Comparaisons finales apres apprentissage, sans axe des epoques.
     for valeurs, titre, ylabel, fichier in [
         (couts_moyens, "Cout moyen par episode (a minimiser)",
-         "Nombre moyen de mouvements (echec = 51)", "3_cout_moyen.png"),
+         f"Cout moyen (echec = {agent.max_pas + 1})", "3_cout_moyen.png"),
         (retours_moyens, "Retour moyen par episode (a maximiser)",
          "Retour moyen actualise", "4_retour_moyen.png"),
+        (choix_optimaux, "Taux de choix optimaux final",
+         "Choix optimaux (%)", "6_choix_optimaux_final.png"),
     ]:
         fig, ax = plt.subplots(figsize=(7, 5), layout="constrained")
-        barres = ax.bar(noms, valeurs, color=["#3478c8", "#e78b28"], width=0.5)
+        barres = ax.bar(noms, valeurs, color=["#3478c8", "#e78b28", "#329665"], width=0.5)
         ax.bar_label(barres, fmt="%.3f", padding=4)
         ax.set(title=titre, ylabel=ylabel)
         ax.margins(y=0.15)
@@ -192,7 +243,7 @@ def main():
         ax.set_axisbelow(True)
         fig.savefig(DOSSIER_GRAPHIQUES / fichier, dpi=160)
 
-    print(f"\n4 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
+    print(f"\n6 graphiques enregistres dans : {DOSSIER_GRAPHIQUES}")
     plt.show()
 
 
