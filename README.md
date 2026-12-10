@@ -33,10 +33,16 @@ Les deux pertes sont moyennées sur les 1294 états. Une mise à jour par époqu
 
 ### Évaluation
 
-- Taux de choix optimaux : l'action gloutonne du réseau est correcte si sa
-  valeur Q est égale au maximum de la ligne, y compris en cas d'ex aequo.
-- Retour moyen par épisode : un épisode par état initial non terminal, pour
-  chacune des trois politiques gloutonnes (argmax de Q ou de p).
+- Probabilité moyenne de choix optimal : pour chaque état, somme des probabilités
+  Softmax des actions dont Q est maximale (ex aequo inclus), puis moyenne
+  sur les 1294 états. Ce calcul est exact, sans bruit de tirage.
+- Q-table : politique gloutonne (argmax Q), un épisode par départ.
+- Acteurs 1 et 2 : tirage d'une action selon les neuf probabilités Softmax
+  à chaque mouvement, y compris lors des revisites d'un état. 30 épisodes
+  par départ et par acteur, soit 38 820 épisodes chacun. Même graine 2026
+  et mêmes tirages uniformes par épisode et par pas pour les deux acteurs.
+- Retour moyen par épisode : moyenne sur tous les épisodes de chaque politique.
+  Les trois politiques utilisent les mêmes 1294 départs.
 - Les récompenses réelles sont obtenues via l'environnement. Le retour est
   G = somme des gamma^t * r_t, avec gamma = 0.95 (paramètre de l'agent).
 - Arrêt à la cible ou après 50 mouvements, sans arrêt anticipé des boucles.
@@ -51,12 +57,12 @@ sur un test indépendant.
 
 Dans `experiences/resultats_reseau/` :
 
-1. `1_precision_entrainement.png` : taux de choix optimaux des deux acteurs, ex aequo acceptés ;
+1. `1_precision_entrainement.png` : probabilité moyenne de choix optimal des deux acteurs, ex aequo acceptés ;
 2. `2_perte_entrainement.png` : entropie croisée de l'acteur 1 ;
 3. `3_cout_moyen.png` : comparaison finale du coût moyen (à minimiser) ;
 4. `4_retour_moyen.png` : comparaison finale du retour moyen actualisé (à maximiser) ;
 5. `5_perte_acteur_q.png` : perte L2 de l'acteur 2 ;
-6. `6_choix_optimaux_final.png` : comparaison finale des choix optimaux.
+6. `6_choix_optimaux_final.png` : comparaison finale des probabilités de choix optimal.
 
 Les graphiques 3, 4 et 6 comparent la Q-table et les deux acteurs après
 l'apprentissage, sans axe des époques. Les losses sont tracées séparément,
@@ -66,8 +72,10 @@ Modèles sauvegardés dans `experiences/modeles_reseau/` :
 - `bras_trigo.keras` : acteur 1, entropie croisée ;
 - `bras_trigo_q.keras` : acteur 2, valeur Q espérée.
 
-L'animation historique ci-dessous reste probabiliste et utilise l'acteur 1 ;
-l'évaluation finale des deux acteurs est exclusivement gloutonne.
+L'animation historique ci-dessous reste probabiliste et utilise l'acteur 1.
+L'évaluation finale des deux acteurs utilise désormais le tirage Softmax,
+et non l'argmax demandé initialement dans la partie 1 du sujet. La Q-table
+reste gloutonne comme référence. L'apprentissage des deux acteurs est inchangé.
 
 ## Q-learning historique
 
