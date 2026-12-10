@@ -18,7 +18,7 @@ cos(theta2), sin(theta2). L'étiquette dure de l'acteur 1 est une action optimal
 `argmax(Q[s])`.
 
 Architecture : 4 entrées, deux couches cachées de 16 neurones (ReLU),
-9 sorties Softmax. Optimiseur Adam, graine 42, 500 époques, gradient complet
+9 sorties Softmax. Optimiseur Adam, graine 42, 5 000 époques, gradient complet
 (une mise à jour par époque sur tous les états).
 Les trois acteurs sont initialisés avec exactement les mêmes poids, copiés
 avant tout entraînement. Chaque acteur possède son propre optimiseur Adam.
@@ -35,7 +35,7 @@ avant tout entraînement. Chaque acteur possède son propre optimiseur Adam.
   Cette méthode est distincte de la partie 3 du sujet consacrée au critique.
 
 Les trois pertes sont moyennées sur les 1294 états. Une mise à jour par époque,
-500 époques par acteur.
+5 000 époques par acteur.
 
 ### Évaluation
 
