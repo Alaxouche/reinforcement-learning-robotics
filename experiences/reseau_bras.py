@@ -14,7 +14,7 @@ import numpy as np
 from experiences.animation_bras import creer_agent
 
 
-NB_EPOQUES_RESEAU = 400
+NB_EPOQUES_RESEAU = 1000
 GRAINE = 42
 
 DOSSIER = Path(__file__).resolve().parent
