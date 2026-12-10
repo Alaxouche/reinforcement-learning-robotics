@@ -22,16 +22,17 @@ chaque acteur, 500 époques et une mise à jour par époque sur tous les états.
 
 - Acteur 1 : cible dure, action optimale argmax(Q[s]), entropie croisée
   L1 = -log(p(a*)).
-- Acteur 2 : cible probabiliste q = softmax(Q[s]/T), avec T = 0.5,
-  entropie croisée L2 = -somme_a q(a|s) log(p(a|s)).
-  La température TEMPERATURE_Q est modifiable en tête du script (T > 0).
-  Les neuf valeurs Q participent à la construction des cibles, et non aux
-  entrées du réseau.
+- Acteur 2 : même cible dure et pénalité Q, avec D(s,a) = max_b Q(s,b) - Q(s,a).
+  L2 = -log(p(a*)) + lambda * somme_a p(a|s) D(s,a).
+  Le coefficient LAMBDA_Q est fixé à 0.5 et modifiable en tête du script.
+  Les neuf regrets sont utilisés uniquement dans la loss, jamais en entrée
+  du réseau. La loss personnalisée est enregistrée auprès de Keras.
 
 Les deux acteurs utilisent Keras fit. La méthode 2 est une variante
-expérimentale, distincte de la loss originale du professeur -somme p Q.
-L'ancienne loss et la variante avec régularisation entropique ne sont plus
-entraînées. Le critique n'est pas encore implémenté.
+expérimentale de la loss originale du professeur -somme p Q, à laquelle
+on ajoute l'entropie croisée (à une constante et une pondération près).
+Les variantes précédentes ne sont plus entraînées. Le critique n'est pas
+encore implémenté.
 
 ### Évaluation
 
@@ -55,19 +56,18 @@ Dans `experiences/resultats_reseau/` :
 2. `2_perte_entrainement.png` : entropie croisée de l'acteur 1 ;
 3. `3_cout_moyen.png` : coût moyen final ;
 4. `4_retour_moyen.png` : retour moyen final ;
-5. `5_perte_acteur_q.png` : entropie croisée de l'acteur 2 et borne théorique H(q) ;
+5. `5_perte_acteur_q.png` : entropie croisée + pénalité Q de l'acteur 2 et borne théorique 0 ;
 6. `6_choix_optimaux_final.png` : choix optimaux finaux ;
 7. `7_norme_gradients.png` : normes des gradients des deux losses ;
 8. `8_entropie_softmax.png` : entropies moyennes des sorties.
 
-Les pertes ne sont pas directement comparables : la cible dure et la cible
-probabiliste sont différentes. La borne inférieure de l'entropie croisée
-de l'acteur 2 est l'entropie moyenne des cibles H(q). Le réseau de capacité
-limitée n'atteint pas nécessairement cette borne.
+Les pertes ne sont pas directement comparables : l'acteur 2 possède un
+terme supplémentaire non négatif. La borne inférieure des deux losses est 0,
+mais le réseau de capacité limitée ne l'atteint pas nécessairement.
 
 Modèles sauvegardés dans `experiences/modeles_reseau/` :
 - `bras_trigo.keras` : acteur 1 ;
-- `bras_trigo_q_soft.keras` : acteur 2.
+- `bras_trigo_q_penalite.keras` : acteur 2.
 
 Les anciens fichiers générés localement ne sont pas supprimés automatiquement.
 Le bilan intermédiaire est affiché toutes les 100 époques.
