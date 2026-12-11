@@ -29,7 +29,7 @@ def enregistrer(fig, nom):
     fig.savefig(DOSSIER_GRAPHES / nom, dpi=180, bbox_inches="tight")
 
 
-def tracer_courbes(historiques, q, departs):
+def tracer_courbes(historiques):
     """Les losses ont des significations differentes : trois figures distinctes."""
     epoques = np.arange(1, NB_EPOQUES + 1)
 
@@ -43,12 +43,6 @@ def tracer_courbes(historiques, q, departs):
     ax.legend()
     enregistrer(fig, "01_accuracy.png")
 
-    # Minimum theorique si les distributions de chaque etat sont libres.
-    q_depart = q[departs]
-    e = np.exp(q_depart - q_depart.max(axis=1, keepdims=True))
-    cibles = e / e.sum(axis=1, keepdims=True)
-    entropie = -np.mean(np.sum(cibles * np.log(np.maximum(cibles, 1e-300)), axis=1))
-    bornes = [0.0, entropie, -q_depart.max(axis=1).mean()]
     titres = ["Cross-entropy (cible argmax)",
               "Cross-entropy (cible Softmax de Q)",
               "Valeur Q esperee negative"]
@@ -56,8 +50,6 @@ def tracer_courbes(historiques, q, departs):
     for i, historique in enumerate(historiques, start=1):
         fig, ax = plt.subplots(figsize=(9, 5))
         ax.plot(epoques, historique["loss"], color=COULEURS[i], label="Loss")
-        ax.axhline(bornes[i - 1], linestyle="--", color="gray",
-                   label=f"Borne theorique : {bornes[i - 1]:.4f}")
         ax.set(title=f"Acteur {i} - {titres[i - 1]}",
                xlabel="Epoque", ylabel="Loss")
         ax.grid(alpha=0.3)
@@ -146,7 +138,7 @@ def main():
         politiques.append(p / p.sum(axis=1, keepdims=True))
         print(f"Loss finale : {historique.history['loss'][-1]:.6f}")
 
-    tracer_courbes(historiques, q, departs)
+    tracer_courbes(historiques)
     dynamique = preparer_dynamique(env)
     optimales = q[departs] == q[departs].max(axis=1, keepdims=True)
     accord, proba_opt, reussites, couts, retours = [], [], [], [], []
