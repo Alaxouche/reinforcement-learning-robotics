@@ -38,17 +38,10 @@ def apprendre(env, q_table, nb_epoques=1000, graine=42,
     """Entraine le reseau sur tous les etats non terminaux et retourne
     le modele entraine ainsi que l'historique Keras (loss et accuracy).
     """
-    q = np.asarray(q_table)
-    forme = (env.nb_etats, env.nb_actions)
-    if q.shape != forme or not np.isfinite(q).all():
-        raise ValueError(f"Q-table invalide : forme attendue {forme}.")
-    if nb_epoques <= 0:
-        raise ValueError("Le nombre d'epoques doit etre positif.")
-
     # Donnees d'entree et etiquettes supervisees.
     etats = np.asarray(env.etats_depart, dtype=int)
     X = encoder_etats(env, etats)
-    y = np.argmax(q[etats], axis=1)
+    y = np.argmax(q_table[etats], axis=1)
 
     # Une mise a jour du gradient par epoque (batch complet).
     reseau = creer_reseau(env.nb_actions, graine, taux_apprentissage)
