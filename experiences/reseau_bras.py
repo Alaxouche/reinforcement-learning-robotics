@@ -17,7 +17,8 @@ from experiences.animation_bras import creer_agent
 
 NB_EPOQUES_RESEAU = 1000
 GRAINE = 42
-TEMPERATURE_Q = 1.0
+NB_EPOQUES_IMITATION = 800
+TAUX_APPRENTISSAGE_TRAJECTOIRES = 0.0003
 NB_REPETITIONS_EVAL = 30
 GRAINE_EVAL = 12345
 
@@ -51,15 +52,6 @@ def creer_reseau(compiler=True):
     return reseau
 
 
-def cibles_probabilistes(q_etats, temperature=TEMPERATURE_Q):
-    """Softmax stable des neuf valeurs Q, ligne par ligne."""
-    if not np.isfinite(temperature) or temperature <= 0:
-        raise ValueError("La temperature doit etre strictement positive.")
-    z = (q_etats - np.max(q_etats, axis=1, keepdims=True)) / temperature
-    poids = np.exp(z)
-    return (poids / poids.sum(axis=1, keepdims=True)).astype("float32")
-
-
 def taux_choix_optimaux(q_etats, actions):
     """Accepte toutes les actions dont la valeur Q est maximale (ex aequo)."""
     valeurs = q_etats[np.arange(len(actions)), actions]
@@ -74,12 +66,12 @@ def entropie_moyenne(p):
 class SuiviChoixOptimaux(keras.callbacks.Callback):
     """Gradient avant la mise a jour ; precision et entropie apres."""
 
-    def __init__(self, X, q_etats, y, nom="Acteur 1", cible_soft=False):
+    def __init__(self, X, q_etats, y, nom="Acteur 1", nb_epoques=NB_EPOQUES_RESEAU):
         super().__init__()
         self.X = tf.convert_to_tensor(X, dtype=tf.float32)
-        self.y = tf.convert_to_tensor(y, dtype=tf.float32 if cible_soft else tf.int64)
+        self.y = tf.convert_to_tensor(y, dtype=tf.int64)
         self.nom = nom
-        self.cible_soft = cible_soft
+        self.nb_epoques = nb_epoques
         self.q_etats = q_etats
         self.taux = []
         self.normes = []
@@ -90,10 +82,7 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
         # Meme entropie croisee moyenne que dans fit ; pas de mise a jour ici.
         with tf.GradientTape() as tape:
             p = self.model(self.X, training=True)
-            if self.cible_soft:
-                loss = tf.reduce_mean(keras.losses.categorical_crossentropy(self.y, p))
-            else:
-                loss = tf.reduce_mean(keras.losses.sparse_categorical_crossentropy(self.y, p))
+            loss = tf.reduce_mean(keras.losses.sparse_categorical_crossentropy(self.y, p))
         gradients = tape.gradient(loss, self.model.trainable_variables)
         return tf.linalg.global_norm(gradients)
 
@@ -106,7 +95,7 @@ class SuiviChoixOptimaux(keras.callbacks.Callback):
         self.taux.append(taux_choix_optimaux(self.q_etats, actions))
         self.entropies.append(entropie_moyenne(p))
         if (epoch + 1) % 100 == 0:
-            print(f"{self.nom} | Epoque {epoch + 1}/{NB_EPOQUES_RESEAU} "
+            print(f"{self.nom} | Epoque {epoch + 1}/{self.nb_epoques} "
                   f"| Loss : {logs['loss']:.6f} "
                   f"| Choix optimaux : {100 * self.taux[-1]:.2f} %", flush=True)
 
@@ -148,6 +137,105 @@ def entrainer_acteur_q(reseau, X, q_etats):
                   f"| Choix optimaux : {100 * taux[-1]:.2f} %", flush=True)
 
     return pertes, taux, normes, entropies
+
+
+def construire_transitions(env):
+    """Table des etats suivants calculee avec le vrai environnement.
+    
+    Les etats terminaux sont absorbants (cout nul, aucun mouvement).
+    """
+    suivants = np.repeat(np.arange(env.nb_etats, dtype=np.int32)[:, None],
+                         env.nb_actions, axis=1)
+    etat_avant = env.etat
+    try:
+        for s in env.etats_depart:
+            for a in range(env.nb_actions):
+                env.reset(etat_depart=int(s))
+                suivants[s, a], _, _ = env.step(a)
+    finally:
+        env.reset(etat_depart=int(etat_avant))
+    return suivants
+
+
+def cout_trajectoires(p, suivants, non_terminaux, departs, max_pas):
+    """Esperance exacte du cout a horizon fini sous la politique p.
+
+    C_0(s) = 1 si non terminal (penalite d'echec), sinon 0.
+    C_h(s) = 1 + somme_a p(s,a) C_{h-1}(suivant(s,a)) si non terminal.
+    Un succes en k pas coute k ; un echec a l'horizon H coute H+1.
+    TensorFlow derive cette recurrence jusqu'aux poids et biais.
+    """
+    masque = tf.cast(non_terminaux, p.dtype)
+
+    def recurrence(h, C):
+        C_suivants = tf.gather(C, suivants)
+        C = masque * (1.0 + tf.reduce_sum(p * C_suivants, axis=1))
+        return h + 1, C
+
+    _, C = tf.while_loop(
+        lambda h, C: h < max_pas,
+        recurrence,
+        (tf.constant(0), masque),
+        parallel_iterations=1,
+    )
+    return tf.reduce_mean(tf.gather(C, departs))
+
+
+def entrainer_acteur_trajectoires(reseau, env, X_tous, departs, q_etats, y, max_pas):
+    """Acteur 3 : imitation, puis optimisation du cout des trajectoires."""
+    nb_phase2 = NB_EPOQUES_RESEAU - NB_EPOQUES_IMITATION
+    if not 0 < NB_EPOQUES_IMITATION < NB_EPOQUES_RESEAU:
+        raise ValueError("Il faut au moins une epoque dans chaque phase.")
+    X = X_tous[departs]
+    # Phase 1 : meme objectif et meme architecture que l'acteur 1.
+    suivi = SuiviChoixOptimaux(X, q_etats, y, nom="Acteur 3 - imitation",
+                               nb_epoques=NB_EPOQUES_IMITATION)
+    historique = reseau.fit(
+        X, y, epochs=NB_EPOQUES_IMITATION, batch_size=len(X),
+        callbacks=[suivi], verbose=0,
+    )
+    # Phase 2 : modele exact des transitions, sans valeurs Q dans la loss.
+    X_tf = tf.convert_to_tensor(X_tous, dtype=tf.float32)
+    suivants = tf.convert_to_tensor(construire_transitions(env), dtype=tf.int32)
+    departs_tf = tf.convert_to_tensor(departs, dtype=tf.int32)
+    masque = np.zeros(env.nb_etats, dtype=np.float32)
+    masque[departs] = 1.0
+    non_terminaux = tf.convert_to_tensor(masque)
+    # Nouvel Adam : la fonction objectif change d'unites (nats -> mouvements).
+    optimiseur = keras.optimizers.Adam(learning_rate=TAUX_APPRENTISSAGE_TRAJECTOIRES)
+
+    @tf.function
+    def cout_actuel():
+        p = reseau(X_tf, training=False)
+        return cout_trajectoires(p, suivants, non_terminaux, departs_tf, max_pas)
+
+    @tf.function
+    def mise_a_jour():
+        with tf.GradientTape() as tape:
+            p = reseau(X_tf, training=True)
+            loss = cout_trajectoires(p, suivants, non_terminaux, departs_tf, max_pas)
+        gradients = tape.gradient(loss, reseau.trainable_variables)
+        norme = tf.linalg.global_norm(gradients)
+        tf.debugging.assert_all_finite(loss, "Cout non fini")
+        tf.debugging.assert_all_finite(norme, "Gradient non fini")
+        optimiseur.apply_gradients(zip(gradients, reseau.trainable_variables))
+        return norme
+
+    # Cout avant la premiere correction, puis apres chaque correction.
+    couts = [float(cout_actuel().numpy())]
+    print(f"Acteur 3 | Debut optimisation : cout exact = {couts[0]:.6f}", flush=True)
+    for e in range(nb_phase2):
+        suivi.normes.append(float(mise_a_jour().numpy()))
+        p = np.asarray(reseau(X_tf, training=False))[departs]
+        suivi.taux.append(taux_choix_optimaux(q_etats, np.argmax(p, axis=1)))
+        suivi.entropies.append(entropie_moyenne(p))
+        couts.append(float(cout_actuel().numpy()))
+        if (e + 1) % 25 == 0 or e + 1 == nb_phase2:
+            print(f"Acteur 3 - trajectoires | Epoque {NB_EPOQUES_IMITATION + e + 1}/{NB_EPOQUES_RESEAU} "
+                  f"| Cout exact : {couts[-1]:.6f} "
+                  f"| Choix optimaux : {100 * suivi.taux[-1]:.2f} %", flush=True)
+
+    return historique.history["loss"], couts, suivi
 
 
 def evaluer_politique(env, departs, politique, gamma, max_pas, probabiliste=False):
@@ -218,8 +306,7 @@ def main():
     poids_initiaux = acteur1.get_weights()
     acteur2.set_weights(poids_initiaux)
     acteur3.set_weights(poids_initiaux)
-    acteur3.compile(optimizer="adam", loss="categorical_crossentropy")
-    y_soft = cibles_probabilistes(q_etats)
+    acteur3.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
 
     print("Partie 1 : apprentissage par entropie croisee", flush=True)
     suivi = SuiviChoixOptimaux(X, q_etats, y)
@@ -234,17 +321,10 @@ def main():
     print("Partie 2 : apprentissage par valeur Q esperee", flush=True)
     pertes2, taux2, normes2, entropies2 = entrainer_acteur_q(acteur2, X, q_etats)
 
-    print(f"Acteur 3 : entropie croisee avec cible Softmax(Q/T), T={TEMPERATURE_Q}", flush=True)
-    suivi3 = SuiviChoixOptimaux(X, q_etats, y_soft, nom="Acteur 3", cible_soft=True)
-    history3 = acteur3.fit(
-        X, y_soft,
-        epochs=NB_EPOQUES_RESEAU,
-        batch_size=len(X),
-        callbacks=[suivi3],
-        verbose=0,
+    print("Acteur 3 : imitation puis optimisation des trajectoires", flush=True)
+    pertes3_imitation, couts3, suivi3 = entrainer_acteur_trajectoires(
+        acteur3, env, X_tous, departs, q_etats, y, agent.max_pas
     )
-    borne_l3 = entropie_moyenne(y_soft)
-    print(f"Borne theorique L3 (entropie des cibles) : {borne_l3:.6f}")
 
     # Borne inferieure de L2 pour une politique libre sur chaque etat.
     borne_l2 = -float(np.mean(np.max(q_etats, axis=1)))
@@ -308,28 +388,27 @@ def main():
     DOSSIER_MODELES.mkdir(parents=True, exist_ok=True)
     acteur1.save(DOSSIER_MODELES / "bras_trigo.keras")
     acteur2.save(DOSSIER_MODELES / "bras_trigo_q.keras")
-    acteur3.save(DOSSIER_MODELES / "bras_trigo_q_soft.keras")
+    acteur3.save(DOSSIER_MODELES / "bras_trigo_trajectoires.keras")
     DOSSIER_GRAPHIQUES.mkdir(parents=True, exist_ok=True)
     epoques = np.arange(1, NB_EPOQUES_RESEAU + 1)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     ax.plot(epoques, 100 * np.asarray(suivi.taux), label="Acteur 1 - Entropie croisee")
     ax.plot(epoques, 100 * np.asarray(taux2), label="Acteur 2 - Valeur Q esperee")
-    ax.plot(epoques, 100 * np.asarray(suivi3.taux), label="Acteur 3 - Cible Softmax Q")
+    ax.plot(epoques, 100 * np.asarray(suivi3.taux), label="Acteur 3 - Imitation + trajectoires")
+    ax.axvline(NB_EPOQUES_IMITATION, color="gray", linestyle="--", label="Acteur 3 : changement de loss")
     ax.set(title="Taux de choix optimaux par argmax (ex aequo acceptes)",
            xlabel="Epoque", ylabel="Choix optimaux (%)", ylim=(0, 100))
     ax.grid(alpha=0.3)
     ax.legend()
     fig.savefig(DOSSIER_GRAPHIQUES / "1_precision_entrainement.png", dpi=160)
 
-    # Trois losses distinctes : leurs valeurs numeriques ne sont pas comparables.
+    # Les objectifs ont des unites differentes : tracer les pertes separement.
     for pertes, titre, ylabel, fichier in [
         (history.history["loss"], "Partie 1 - Entropie croisee",
          "Loss L1", "2_perte_entrainement.png"),
         (pertes2, "Partie 2 - Valeur Q esperee negative",
          "Loss L2", "5_perte_acteur_q.png"),
-        (history3.history["loss"], f"Acteur 3 - Entropie croisee Softmax Q (T={TEMPERATURE_Q})",
-         "Loss L3", "9_perte_acteur_soft.png"),
     ]:
         fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
         ax.plot(epoques, pertes, label="Loss")
@@ -337,13 +416,22 @@ def main():
             ax.axhline(borne_l2, color="black", linestyle="--",
                        label=f"Borne theorique : {borne_l2:.4f}")
             ax.legend()
-        elif fichier == "9_perte_acteur_soft.png":
-            ax.axhline(borne_l3, color="black", linestyle="--",
-                       label=f"Entropie des cibles : {borne_l3:.4f}")
-            ax.legend()
         ax.set(title=titre, xlabel="Epoque", ylabel=ylabel)
         ax.grid(alpha=0.3)
         fig.savefig(DOSSIER_GRAPHIQUES / fichier, dpi=160)
+
+    # Acteur 3 : deux objectifs successifs, deux axes distincts.
+    fig, axes = plt.subplots(1, 2, figsize=(11, 5), layout="constrained")
+    axes[0].plot(np.arange(1, NB_EPOQUES_IMITATION + 1), pertes3_imitation)
+    axes[0].set(title="Phase 1 - Imitation", xlabel="Epoque", ylabel="Entropie croisee")
+    axes[1].plot(np.arange(NB_EPOQUES_IMITATION, NB_EPOQUES_RESEAU + 1), couts3,
+                 color="#8959a8")
+    axes[1].set(title="Phase 2 - Optimisation des trajectoires",
+                xlabel="Epoque", ylabel="Cout moyen espere (mouvements)")
+    for ax in axes:
+        ax.grid(alpha=0.3)
+    fig.suptitle("Acteur 3 - Apprentissage en deux phases")
+    fig.savefig(DOSSIER_GRAPHIQUES / "9_perte_acteur_trajectoires.png", dpi=160)
 
     # 5. Comparaisons finales apres apprentissage, sans axe des epoques.
     for valeurs, titre, ylabel, fichier in [
@@ -369,6 +457,7 @@ def main():
     ax.plot(epoques, suivi.normes, label="Acteur 1")
     ax.plot(epoques, normes2, label="Acteur 2")
     ax.plot(epoques, suivi3.normes, label="Acteur 3")
+    ax.axvline(NB_EPOQUES_IMITATION, color="gray", linestyle="--", label="Acteur 3 : changement de loss")
     ax.set_yscale("symlog", linthresh=1e-8)
     ax.set(title="Norme globale du gradient avant chaque mise a jour",
            xlabel="Epoque", ylabel="Norme L2 du gradient (echelle symlog)")
@@ -380,6 +469,7 @@ def main():
     ax.plot(epoques, suivi.entropies, label="Acteur 1")
     ax.plot(epoques, entropies2, label="Acteur 2")
     ax.plot(epoques, suivi3.entropies, label="Acteur 3")
+    ax.axvline(NB_EPOQUES_IMITATION, color="gray", linestyle="--", label="Acteur 3 : changement de loss")
     ax.axhline(np.log(q_etats.shape[1]), color="black", linestyle="--",
                label="Entropie uniforme maximale")
     ax.set(title="Entropie moyenne des sorties Softmax apres chaque mise a jour",
