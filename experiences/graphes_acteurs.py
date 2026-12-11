@@ -123,6 +123,8 @@ def main():
     departs = np.asarray(env.etats_depart)
     X = acteur1.encoder_etats(env, range(env.nb_etats))
 
+    # Copier les poids ET les biais avant tout entrainement.
+    poids_initiaux = acteur1.creer_reseau(env.nb_actions, GRAINE).get_weights()
     historiques = []
     # La Q-table sert de reference gloutonne, sans exploration.
     p_q = np.eye(env.nb_actions)[np.argmax(q, axis=1)]
@@ -131,7 +133,8 @@ def main():
     for i, acteur in enumerate([acteur1, acteur2, acteur3], start=1):
         print(f"\n--- Entrainement acteur {i} ---", flush=True)
         reseau, historique = acteur.apprendre(
-            env, q, nb_epoques=NB_EPOQUES, graine=GRAINE, verbose=0
+            env, q, nb_epoques=NB_EPOQUES, graine=GRAINE, verbose=0,
+            poids_initiaux=poids_initiaux
         )
         historiques.append(historique.history)
         p = np.asarray(reseau(X, training=False), dtype=np.float64)
