@@ -34,7 +34,7 @@ def creer_reseau(nb_actions=9, graine=42, taux_apprentissage=0.001):
 
 
 def apprendre(env, q_table, nb_epoques=1000, graine=42,
-              taux_apprentissage=0.001, verbose=1):
+              taux_apprentissage=0.001, verbose=1, poids_initiaux=None):
     """Entraine le reseau sur tous les etats non terminaux et retourne
     le modele entraine ainsi que l'historique Keras (loss et accuracy).
     """
@@ -45,6 +45,8 @@ def apprendre(env, q_table, nb_epoques=1000, graine=42,
 
     # Une mise a jour du gradient par epoque (batch complet).
     reseau = creer_reseau(env.nb_actions, graine, taux_apprentissage)
+    if poids_initiaux is not None:
+        reseau.set_weights(poids_initiaux)
     historique = reseau.fit(
         X, y,
         epochs=nb_epoques,
