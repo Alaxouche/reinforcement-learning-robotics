@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from experiences.animation_bras import creer_agent
-from src.acteur import acteur1, acteur2, acteur3
+from src.acteur import acteur1, acteur2, acteur3, acteur3_v2
 
 
 NB_EPOQUES = 1000
@@ -21,8 +21,8 @@ DOSSIER = Path(__file__).resolve().parent
 CHEMIN_Q = DOSSIER / "q_tables" / "meilleure_q_9.npy"
 DOSSIER_GRAPHES = DOSSIER / "graphes_acteurs"
 
-NOMS = ["Q-table", "Acteur 1", "Acteur 2", "Acteur 3"]
-COULEURS = ["#3478c8", "#e78b28", "#329665", "#8959a8"]
+NOMS = ["Q-table", "Acteur 1", "Acteur 2", "Acteur 3", "Acteur 3.v2"]
+COULEURS = ["#3478c8", "#e78b28", "#329665", "#8959a8", "#bd5540"]
 
 
 def enregistrer(fig, nom):
@@ -45,16 +45,16 @@ def tracer_courbes(historiques):
 
     titres = ["Cross-entropy (cible argmax)",
               "Cross-entropy (cible Softmax de Q)",
-              "Valeur Q esperee negative"]
+              "Valeur Q esperee negative", "Valeur Q esperee negative (NumPy)"]
 
     for i, historique in enumerate(historiques, start=1):
         fig, ax = plt.subplots(figsize=(9, 5))
         ax.plot(epoques, historique["loss"], color=COULEURS[i], label="Loss")
-        ax.set(title=f"Acteur {i} - {titres[i - 1]}",
+        ax.set(title=f"{NOMS[i]} - {titres[i - 1]}",
                xlabel="Epoque", ylabel="Loss")
         ax.grid(alpha=0.3)
         ax.legend()
-        enregistrer(fig, f"0{i+1}_loss_acteur{i}.png")
+        enregistrer(fig, f"0{i+1}_loss_acteur{i}.png" if i < 4 else "10_loss_acteur3_v2.png")
 
 
 def preparer_dynamique(env):
@@ -130,16 +130,21 @@ def main():
     p_q = np.eye(env.nb_actions)[np.argmax(q, axis=1)]
     politiques = [p_q]
 
-    for i, acteur in enumerate([acteur1, acteur2, acteur3], start=1):
-        print(f"\n--- Entrainement acteur {i} ---", flush=True)
+    for i, acteur in enumerate([acteur1, acteur2, acteur3, acteur3_v2], start=1):
+        print(f"\n--- Entrainement {NOMS[i]} ---", flush=True)
         reseau, historique = acteur.apprendre(
             env, q, nb_epoques=NB_EPOQUES, graine=GRAINE, verbose=0,
             poids_initiaux=poids_initiaux
         )
-        historiques.append(historique.history)
-        p = np.asarray(reseau(X, training=False), dtype=np.float64)
+        if acteur is acteur3_v2:
+            h = historique
+            p = acteur3_v2.predire(reseau, X).astype(np.float64)
+        else:
+            h = historique.history
+            p = np.asarray(reseau(X, training=False), dtype=np.float64)
+        historiques.append(h)
         politiques.append(p / p.sum(axis=1, keepdims=True))
-        print(f"Loss finale : {historique.history['loss'][-1]:.6f}")
+        print(f"Loss finale : {h['loss'][-1]:.6f}")
 
     tracer_courbes(historiques)
     dynamique = preparer_dynamique(env)
